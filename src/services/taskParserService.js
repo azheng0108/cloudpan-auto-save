@@ -10,11 +10,52 @@ class TaskParserService {
         return Cloud139Utils.parseShareLink(shareLink);
     }
 
+    /**
+     * 统一解析 139 分享输入（兼容普通分享链接、完整分享文案与纯口令 /*xxx:/）
+     * @param {object} cloud139 - Cloud139Service 实例
+     * @param {string} shareInput - 链接或口令文本
+     * @param {string} [accessCode=''] - 用户显式填写的提取码
+     * @returns {Promise<{ linkID: string, passwd: string, shareUrl: string, resolvedName?: string, resolvedCodeInfo?: object }>}
+     */
+    async resolveCloud139ShareInput(cloud139, shareInput, accessCode = '') {
+        const extracted = this.extractCloud139ShareText(shareInput);
+        const cleanInput = extracted ? extracted.url : String(shareInput || '').trim();
+        const textPasswd = accessCode || (extracted ? extracted.passwd : '');
+
+        const isLinkCodeFn = typeof Cloud139Utils.isLinkCodeInput === 'function'
+            ? (val) => Cloud139Utils.isLinkCodeInput(val)
+            : () => false;
+        const extractLinkCodeFn = typeof Cloud139Utils.extractLinkCode === 'function'
+            ? (val) => Cloud139Utils.extractLinkCode(val)
+            : () => '';
+
+        const linkCode = extracted?.isLinkCode
+            ? extracted.linkCode
+            : (isLinkCodeFn(cleanInput) ? extractLinkCodeFn(cleanInput) : '');
+
+        if (linkCode) {
+            const resolved = await cloud139.resolveLinkCode(linkCode);
+            return {
+                linkID: resolved.linkID,
+                passwd: textPasswd || resolved.passwd || '',
+                shareUrl: resolved.url || `https://yun.139.com/shareweb/#/w/i/${resolved.linkID}`,
+                resolvedName: resolved.lkName || resolved.firstFileName || '',
+                resolvedCodeInfo: resolved,
+            };
+        }
+
+        const { linkID, passwd } = this.parseCloud139ShareLink(cleanInput);
+        return {
+            linkID,
+            passwd: textPasswd || passwd || '',
+            shareUrl: cleanInput,
+            resolvedName: '',
+            resolvedCodeInfo: null,
+        };
+    }
+
     async buildCloud139ShareFolders(cloud139, shareLink, accessCode) {
-        const extracted = this.extractCloud139ShareText(shareLink);
-        const cleanLink = extracted ? extracted.url : shareLink;
-        const effectivePasswd = accessCode || (extracted ? extracted.passwd : '');
-        const { linkID } = this.parseCloud139ShareLink(cleanLink);
+        const { linkID, passwd: effectivePasswd } = await this.resolveCloud139ShareInput(cloud139, shareLink, accessCode);
         const result = await cloud139.listShareDir(linkID, effectivePasswd);
         if (!result) throw new Error('获取分享信息失败');
 

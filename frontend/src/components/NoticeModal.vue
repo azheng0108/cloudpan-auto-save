@@ -47,7 +47,7 @@ const emit = defineEmits<{
 import { ElMessage } from 'element-plus';
 import { settingsApi } from '../api/settings';
 
-const CURRENT_APP_VERSION = '2.4.16';
+const CURRENT_APP_VERSION = '2.4.17';
 const ACK_KEY = `cloudpan_v${CURRENT_APP_VERSION}_notice_ack`;
 
 const agreed = ref(false);
@@ -144,11 +144,11 @@ function handleConfirm() {
                   系统版本与全流程使用指引
                 </h3>
                 <span class="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-blue-600 text-white tracking-wide">
-                  v2.4.16
+                  v2.4.17
                 </span>
               </div>
               <p class="text-xs text-gray-500 dark:text-gray-400 mt-0.5">
-                AI 影视识别增强 · 内置官方 AI 开箱即用 · 规范命名 · 日志与交互体验优化
+                TMDB 可选与纯云盘同步 · 139 分享口令自动解析 · 终端通道统一 · Docker 权限与扫码修复
               </p>
             </div>
           </div>
@@ -175,7 +175,7 @@ function handleConfirm() {
             @click="activeTab = 'changelog'"
           >
             <History class="w-3.5 h-3.5" />
-            <span>1. 更新日志 (v2.4.16)</span>
+            <span>1. 更新日志 (v2.4.17)</span>
             <span class="w-1.5 h-1.5 rounded-full bg-blue-600 animate-pulse ml-0.5" />
           </button>
           <button
@@ -208,13 +208,83 @@ function handleConfirm() {
 
         <!-- 弹窗正文内容 (随 Tab 独立展示，杜绝杂糅) -->
         <div class="p-4 sm:p-5 overflow-y-auto space-y-4 text-xs text-gray-600 dark:text-gray-300 leading-relaxed flex-1">
-          <!-- 标签页 1：更新日志 (v2.4.16 & v2.4.15 全栈架构重构合并) -->
+          <!-- 标签页 1：更新日志 (v2.4.17 & 历史版本归档) -->
           <div v-if="activeTab === 'changelog'" class="space-y-4">
-            <!-- v2.4.16 当前最新版本 -->
+            <!-- v2.4.17 当前最新版本 -->
             <div class="p-3.5 rounded-xl border border-blue-200/80 dark:border-blue-900/60 bg-blue-50/30 dark:bg-blue-950/20 space-y-3">
               <div class="flex items-center justify-between pb-2 border-b border-blue-100 dark:border-blue-900/40">
                 <div class="flex items-center gap-2">
                   <span class="px-2 py-0.5 rounded-md font-mono font-bold text-xs bg-blue-600 text-white">
+                    v2.4.17
+                  </span>
+                  <span class="font-bold text-gray-900 dark:text-white">新特性升级与核心缺陷修复</span>
+                </div>
+                <span class="text-[11px] text-gray-400 font-mono">2026-12-06</span>
+              </div>
+
+              <!-- 统一单列排版：一行一个区域 -->
+              <div class="space-y-2.5 text-[11px]">
+                <!-- 1. 可选 TMDB 与纯云盘同步 -->
+                <div class="p-2.5 rounded-lg border border-blue-100/80 dark:border-blue-900/40 bg-white dark:bg-gray-800/60 space-y-1">
+                  <div class="flex items-center gap-1.5 font-bold text-gray-900 dark:text-white text-xs">
+                    <SlidersHorizontal class="w-3.5 h-3.5 text-blue-600 shrink-0" />
+                    <span>追更任务可选关联 TMDB 与纯云盘同步模式</span>
+                  </div>
+                  <ul class="list-disc list-inside space-y-0.5 text-gray-600 dark:text-gray-300 leading-normal pl-0.5">
+                    <li><strong>按需开关 TMDB</strong>：新建/编辑追更任务不再强制关联 TMDB，可按任务自由开启或关闭；系统设置同步提供全局默认开关。</li>
+                    <li><strong>纯云盘增量同步</strong>：关闭 TMDB 后直接按源目录结构增量转存到目标目录，不触发刮削重命名，适合常规资源与网盘追更。</li>
+                    <li><strong>暂存区防呆保护</strong>：禁止纯云盘同步任务将目标目录选为整理暂存区，防止普通文件被定时整理流程误处理。</li>
+                  </ul>
+                </div>
+
+                <!-- 2. 139 分享口令自动解析 -->
+                <div class="p-2.5 rounded-lg border border-blue-100/80 dark:border-blue-900/40 bg-white dark:bg-gray-800/60 space-y-1">
+                  <div class="flex items-center gap-1.5 font-bold text-gray-900 dark:text-white text-xs">
+                    <KeyRound class="w-3.5 h-3.5 text-indigo-600 shrink-0" />
+                    <span>139 分享口令（/*xxx:/）自动解析与订阅转存</span>
+                  </div>
+                  <ul class="list-disc list-inside space-y-0.5 text-gray-600 dark:text-gray-300 leading-normal pl-0.5">
+                    <li><strong>粘贴口令即用</strong>：任务创建框支持直接粘贴 139 分享口令或完整口令文案，自动还原分享链接并解析目录。</li>
+                    <li><strong>Telegram 频道口令嗅探</strong>：自动捕获频道纯口令贴并剔除口令话术干扰，准确识别片名并自动入库。</li>
+                  </ul>
+                </div>
+
+                <!-- 3. 通道统一与防风控 -->
+                <div class="p-2.5 rounded-lg border border-blue-100/80 dark:border-blue-900/40 bg-white dark:bg-gray-800/60 space-y-1">
+                  <div class="flex items-center gap-1.5 font-bold text-gray-900 dark:text-white text-xs">
+                    <Radio class="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                    <span>139 接口终端通道统一收敛</span>
+                  </div>
+                  <p class="text-gray-600 dark:text-gray-300 leading-normal pl-0.5">
+                    分享解析与文件转存统一走 APP 通道，个人云盘与账号管理统一走标准 Web/PC 通道，消除多端指纹混用，降低风控风险。
+                  </p>
+                </div>
+
+                <!-- 4. Docker 权限与扫码/表单修复 -->
+                <div class="p-2.5 rounded-lg border border-blue-100/80 dark:border-blue-900/40 bg-white dark:bg-gray-800/60 space-y-1">
+                  <div class="flex items-center gap-1.5 font-bold text-gray-900 dark:text-white text-xs">
+                    <CheckCircle2 class="w-3.5 h-3.5 text-violet-600 shrink-0" />
+                    <span>Docker 权限自愈、扫码二维码修复与表单排版优化</span>
+                  </div>
+                  <ul class="list-disc list-inside space-y-0.5 text-gray-600 dark:text-gray-300 leading-normal pl-0.5">
+                    <li><strong>Docker 权限自愈</strong>：递归修复 <code>/home/data/logs</code> 与 SQLite 权限，兼容 Armbian/NAS 挂载场景并支持自动降级容错。</li>
+                    <li><strong>扫码二维码修复</strong>：修复生产构建与 Docker 镜像下 139 扫码登录二维码显示空白的问题。</li>
+                    <li><strong>追更表单精修</strong>：对齐四行栅格布局、移除重复盘搜入口，并优化未登录账号时的目录引导提示。</li>
+                  </ul>
+                </div>
+
+                <!-- 反馈提示 -->
+                <div class="p-2.5 rounded-lg border border-dashed border-blue-200 dark:border-blue-800/60 bg-blue-50/50 dark:bg-blue-950/30 text-blue-700 dark:text-blue-300 leading-normal">
+                  使用过程中如遇到任何 Bug，或有新增功能建议，欢迎随时到 GitHub 提交 Issue 反馈！
+                </div>
+              </div>
+            </div>
+
+            <!-- v2.4.16 历史版本归档 -->
+            <div class="p-3.5 rounded-xl border border-gray-200/80 dark:border-gray-800 bg-gray-50/50 dark:bg-gray-850 space-y-3">
+              <div class="flex items-center justify-between pb-2 border-b border-gray-200/60 dark:border-gray-800">
+                <div class="flex items-center gap-2">
+                  <span class="px-2 py-0.5 rounded-md font-mono font-bold text-xs bg-gray-200 dark:bg-gray-700 text-gray-800 dark:text-gray-200">
                     v2.4.16
                   </span>
                   <span class="font-bold text-gray-900 dark:text-white">功能改进与问题修复</span>

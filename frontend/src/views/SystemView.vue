@@ -424,7 +424,7 @@ onUnmounted(() => {
           </div>
           <div class="mt-2 flex items-center justify-between gap-2">
             <span class="text-sm font-bold text-gray-800 dark:text-gray-100 font-mono">
-              v{{ healthData?.version || '2.4.16' }}
+              v{{ healthData?.version || '2.4.17' }}
             </span>
             <button
               type="button"

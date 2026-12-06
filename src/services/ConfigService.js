@@ -21,6 +21,8 @@ class ConfigService {
         enableOnlySaveMedia: false, // 只保存媒体文件
         // 文件夹不存在时重新创建
         enableAutoCreateFolder: false,
+        // 新建追更任务默认关联 TMDB（关闭后默认纯云盘同步，单任务仍可独立切换）
+        defaultEnableTmdb: true,
       },
       wecom: {
         enable: false,

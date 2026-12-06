@@ -27,8 +27,9 @@ RUN rm -rf vender/cloud189-sdk/docs vender/cloud189-sdk/example \
            vender/cloud189-sdk/test vender/cloud189-sdk/.git \
            vender/cloud189-sdk/.vscode vender/cloud189-sdk/.github
 
-# 编译 TypeScript 后端与 Vue3 前端并同步至 dist/public
-RUN npx tsc && cd frontend && npm run build && cd .. && \
+# 编译 TypeScript 后端与 Vue3 前端并同步静态资源（含二维码核心库与 dist/public）
+RUN npx tsc && cp src/utils/qrcode-core.min.js dist/utils/qrcode-core.min.js && \
+    cd frontend && npm run build && cd .. && \
     mkdir -p dist/public && cp -r frontend/dist/* dist/public/
 
 # 原地裁剪 node_modules 为纯生产依赖（不重新下载，只删除 devDependencies）
@@ -66,12 +67,14 @@ COPY --from=builder /home/node_modules ./node_modules
 COPY --from=builder /home/dist ./dist
 COPY --from=builder /home/package.json ./
 
-# 引入容器权限自愈入口脚本
+# 引入容器权限自愈入口脚本（清理可能存在的 Windows CRLF 换行符）
 COPY docker-entrypoint.sh /usr/local/bin/
-RUN chmod +x /usr/local/bin/docker-entrypoint.sh
+RUN sed -i 's/\r$//' /usr/local/bin/docker-entrypoint.sh && \
+    chmod +x /usr/local/bin/docker-entrypoint.sh
 
 ENV TZ=Asia/Shanghai
 ENV NODE_ENV=production
+ENV npm_config_cache=/tmp/.npm
 ENV APP_VERSION=${APP_VERSION}
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \

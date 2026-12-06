@@ -89,18 +89,37 @@ const USER_NJS_URL = 'https://user-njs.yun.139.com';
 const SHARE_KD_NJS_URL = 'https://share-kd-njs.yun.139.com';
 const PERSONAL_KD_NJS_URL = 'https://personal-kd-njs.yun.139.com';
 
-// 默认 headers（模拟 Web 端请求）
+// 外链分享域（share-kd-njs）统一 APP 通道请求头（口令解析 + 分享列目录 + 外链转存共用，避免同网关切端并保持 APP 转存稳定性）
+const APP_SHARE_HEADERS = {
+    'caller': 'app',
+    'x-m4c-caller': 'APP',
+    'mcloud-client': '10101',
+    'mcloud-version': '11.2.0',
+    'mcloud-channel': '1000101',
+};
+
+// 统一 Web/PC 端指纹（个人云盘 HCY / user-njs 共用，与扫码签发的 pc: 凭证一致，消除旧版 Edge/Linux 7.14.4 杂糅）
+const UNIFIED_CLIENT_INFO = '||9|7.17.2|chrome|143.0.0.0|ff559f01db65afce55f3b4e5d75be4cb||windows 10||zh-CN|||';
+
+// 默认 headers（全接口统一模拟 Windows Chrome Web/PC 端请求）
 const DEFAULT_HEADERS = {
     'Content-Type': 'application/json',
+    'caller': 'web',
+    'x-m4c-caller': 'PC',
+    'x-m4c-src': '10002',
+    'x-inner-ntwk': '2',
+    'mcloud-route': '001',
+    'mcloud-client': '10701',
+    'mcloud-channel': '1000101',
+    'mcloud-version': '7.17.2',
     'x-yun-api-version': 'v1',
     'x-yun-app-channel': '10000034',
     'x-yun-channel-source': '10000034',
-    'x-yun-client-info': '||9|7.14.4|edge||||linux unknow||zh-CN|||',
+    'x-yun-client-info': UNIFIED_CLIENT_INFO,
+    'X-Deviceinfo': UNIFIED_CLIENT_INFO,
     'x-yun-module-type': '100',
     'x-yun-svc-type': '1',
-    'mcloud-channel': '1000101',
-    'mcloud-version': '7.14.4',
-    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36',
     'Origin': 'https://yun.139.com',
     'Referer': 'https://yun.139.com/',
 };
@@ -244,6 +263,7 @@ class Cloud139Service {
             // 兼容用户填写时不带 "Basic " 前缀的情况
             const authValue = _normalizeBasicAuth(account.authorization);
             authHeaders['Authorization'] = authValue;
+            this._basicAuth = authValue;
             // 尝试从 Basic auth 提取手机号：Base64("pc:PHONE:token")
             if (!this.phone || this.phone.length < 11) {
                 try {
@@ -259,6 +279,7 @@ class Cloud139Service {
             if (_isBasicAuthStr(account.cookies)) {
                 const authValue = _normalizeBasicAuth(account.cookies);
                 authHeaders['Authorization'] = authValue;
+                this._basicAuth = authValue;
                 // 尝试从 Basic auth 提取手机号：Base64("pc:PHONE:token")
                 if (!this.phone || this.phone.length < 11) {
                     try {
@@ -307,12 +328,9 @@ class Cloud139Service {
     }
 
     async _shareKdNjsPostImpl(path, body, customHeaders = {}) {
+        // 外链分享域统一走 APP 通道（涵盖 getOutLinkInfoV6 读取与 createOuterLinkBatchOprTask 转存）
         const SHARE_HEADERS = {
-            'caller': 'app',
-            'x-m4c-caller': 'APP',
-            'mcloud-client': '10101',
-            'mcloud-version': '11.2.0',
-            'mcloud-channel': '1000101',
+            ...APP_SHARE_HEADERS,
             ...customHeaders,
         };
         try {
@@ -377,14 +395,6 @@ class Cloud139Service {
 
     async _userNjsPostImpl(path, body) {
         const USER_NJS_HEADERS = {
-            'caller': 'web',
-            'x-m4c-caller': 'PC',
-            'x-m4c-src': '10002',
-            'x-inner-ntwk': '2',
-            'mcloud-route': '001',
-            'mcloud-version': '7.17.2',
-            'mcloud-channel': '1000101',
-            'mcloud-client': '10701',
             'INNER-HCY-ROUTER-HTTPS': '1',
         };
         try {
@@ -551,6 +561,183 @@ class Cloud139Service {
     }
 
     // ─── 外链（分享）相关 ────────────────────────────────────────────────────
+
+    /**
+     * 获取当前账号的 userDomainId（带实例缓存）
+     * @returns {Promise<string>}
+     */
+    async getUserDomainId() {
+        if (this._userDomainId) {
+            return this._userDomainId;
+        }
+        try {
+            const userInfo = await this._userNjsPost('/user/getUser', {});
+            if (userInfo && userInfo.userDomainId) {
+                this._userDomainId = String(userInfo.userDomainId).trim();
+                return this._userDomainId;
+            }
+        } catch (err) {
+            if (Cloud139Service.isAuthFailure(err)) throw err;
+            logger.warn(`[Cloud139Service] 获取 userDomainId 失败: ${err.message}`);
+        }
+        return '';
+    }
+
+    /**
+     * 从简单 XML 文本中提取指定标签值并解码常见 XML 实体
+     * @param {string} xml
+     * @param {string} tagName
+     * @returns {string}
+     */
+    static _extractXmlTag(xml, tagName) {
+        if (!xml || typeof xml !== 'string') return '';
+        const re = new RegExp(`<${tagName}(?:\\s[^>]*)?>([\\s\\S]*?)<\\/${tagName}>`, 'i');
+        const m = xml.match(re);
+        if (!m) return '';
+        return m[1]
+            .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1')
+            .replace(/&amp;/g, '&')
+            .replace(/&lt;/g, '<')
+            .replace(/&gt;/g, '>')
+            .replace(/&quot;/g, '"')
+            .replace(/&#39;|&apos;/g, "'")
+            .trim();
+    }
+
+    /**
+     * 通过 139 官方 IOutLink getOutLinkGeneral 接口解析口令（如 /*e9HgcsCUUzc8:/）获取真实分享 linkID 与元数据
+     *
+     * @param {string} rawInput - 纯口令码（如 "e9HgcsCUUzc8"）、完整口令（"/*e9HgcsCUUzc8:/"）或包含口令的分享文案
+     * @returns {Promise<{
+     *   linkID: string,
+     *   url: string,
+     *   passwd: string,
+     *   lkName: string,
+     *   firstFileName: string,
+     *   fileCount: number,
+     *   encrypt: string,
+     *   isPasswd: string,
+     *   autoFillPasswdLink: string,
+     *   linkCode: string,
+     *   ownerUserId: string,
+     *   creatorNickname: string,
+     *   expireTime: string,
+     *   lastUdTime: string
+     * }>}
+     */
+    async resolveLinkCode(rawInput) {
+        const Cloud139Utils = require('../utils/Cloud139Utils');
+        const trimmed = String(rawInput || '').trim();
+        let linkCode = Cloud139Utils.extractLinkCode(trimmed);
+        if (!linkCode && /^[A-Za-z0-9_-]{4,32}$/.test(trimmed)) {
+            linkCode = trimmed;
+        }
+        if (!linkCode) {
+            throw new Error('无效的 139 分享口令格式（应包含 /*口令:/）');
+        }
+
+        const userDomainId = await this.getUserDomainId();
+        const safeLinkCode = linkCode.replace(/[<>&'"]/g, '');
+        const safeDomainId = String(userDomainId || '').replace(/[<>&'"]/g, '');
+
+        const xmlBody = `<?xml version='1.0' encoding='utf-8'?>
+<getOutLinkGeneral>
+<getOutLinkGeneralReq>
+<userDomainId>${safeDomainId}</userDomainId>
+<linkCodeType>1</linkCodeType>
+<isLinkCode>1</isLinkCode>
+<isPasswd>1</isPasswd>
+<linkCode>${safeLinkCode}</linkCode>
+</getOutLinkGeneralReq>
+</getOutLinkGeneral>`;
+
+        const headers = {
+            ...APP_SHARE_HEADERS,
+            'Content-Type': 'application/xml;charset=UTF-8',
+            'Accept': '*/*',
+            'x-yun-userdomainid': 'enabled',
+        };
+        if (safeDomainId) {
+            headers['x-yun-uni'] = safeDomainId;
+        }
+
+        let xmlText = '';
+        try {
+            xmlText = await this.limit(() =>
+                this.http.post(`${SHARE_KD_NJS_URL}/yun-share/richlifeApp/devapp/IOutLink`, {
+                    body: xmlBody,
+                    headers,
+                }).text()
+            );
+        } catch (err) {
+            if (err.name === 'HTTPError') {
+                const statusCode = err.response?.statusCode;
+                if (statusCode === 401 || statusCode === 403) {
+                    const authErr = new Error(`139 口令解析接口认证失败: HTTP ${statusCode}`);
+                    authErr.apiCode = statusCode === 401 ? 'HTTP_401' : 'HTTP_403';
+                    authErr.statusCode = statusCode;
+                    authErr.fatal = true;
+                    throw authErr;
+                }
+            }
+            throw new Error(`139 口令解析请求失败: ${err.message}`);
+        }
+
+        const resultTagMatch = xmlText.match(/<result\b([^>]*)>/i);
+        const resultAttrs = resultTagMatch ? resultTagMatch[1] : '';
+        const codeMatch = resultAttrs.match(/resultCode=["']([^"']*)["']/i);
+        const descMatch = resultAttrs.match(/desc=["']([^"']*)["']/i);
+        const resultCode = codeMatch ? codeMatch[1] : '';
+        const resultDesc = descMatch ? descMatch[1] : '';
+
+        if (resultCode && resultCode !== '0') {
+            const err = new Error(`139 口令解析失败 [${resultCode}]: ${resultDesc || '口令无效或已过期'}`);
+            err.apiCode = resultCode;
+            if (resultCode === '04000005' || resultCode === '05050006') {
+                err.statusCode = 401;
+                err.fatal = true;
+            }
+            throw err;
+        }
+
+        const linkID = Cloud139Service._extractXmlTag(xmlText, 'linkID');
+        if (!linkID) {
+            throw new Error('139 口令解析失败：未返回有效的分享链接 ID（口令可能已失效或已被分享者取消）');
+        }
+
+        const url = Cloud139Service._extractXmlTag(xmlText, 'url') || `https://yun.139.com/shareweb/#/w/i/${linkID}`;
+        const passwd = Cloud139Service._extractXmlTag(xmlText, 'passwd');
+        const lkName = Cloud139Service._extractXmlTag(xmlText, 'lkName');
+        const firstFileName = Cloud139Service._extractXmlTag(xmlText, 'firstFileName');
+        const fileCount = parseInt(Cloud139Service._extractXmlTag(xmlText, 'fileCount') || '0', 10) || 0;
+        const encrypt = Cloud139Service._extractXmlTag(xmlText, 'encrypt');
+        const isPasswd = Cloud139Service._extractXmlTag(xmlText, 'isPasswd');
+        const autoFillPasswdLink = Cloud139Service._extractXmlTag(xmlText, 'autoFillPasswdLink');
+        const returnedLinkCode = Cloud139Service._extractXmlTag(xmlText, 'linkCode') || `/*${linkCode}:/`;
+        const ownerUserId = Cloud139Service._extractXmlTag(xmlText, 'ownerUserId');
+        const creatorNickname = Cloud139Service._extractXmlTag(xmlText, 'creatorNickname');
+        const expireTime = Cloud139Service._extractXmlTag(xmlText, 'expireTime');
+        const lastUdTime = Cloud139Service._extractXmlTag(xmlText, 'lastUdTime');
+
+        logTaskEvent(`[139-口令解析] 口令 /*${linkCode}:/ 解析成功 → linkID=${linkID}, 名称="${lkName || firstFileName || '未命名'}"`);
+
+        return {
+            linkID,
+            url,
+            passwd,
+            lkName,
+            firstFileName,
+            fileCount,
+            encrypt,
+            isPasswd,
+            autoFillPasswdLink,
+            linkCode: returnedLinkCode,
+            ownerUserId,
+            creatorNickname,
+            expireTime,
+            lastUdTime,
+        };
+    }
 
     /**
      * 获取分享目录/文件列表
@@ -1081,25 +1268,10 @@ class Cloud139Service {
     async _personalKdNjsPostImpl(path, body, signCatalogID, options = {}) {
         const sign = this._computeMcloudSign(signCatalogID);
         const hcyHeaders = {
-            'caller': 'web',
-            'mcloud-version': '7.17.2',
-            'mcloud-channel': '1000101',
-            'mcloud-client': '10701',
-            'mcloud-route': '001',
             'mcloud-sign': sign,
             'INNER-HCY-ROUTER-HTTPS': '1',
-            'x-m4c-caller': 'PC',
-            'x-m4c-src': '10002',
-            'x-inner-ntwk': '2',
-            'x-yun-channel-source': '10000034',
             'x-huawei-channelSrc': '10000034',
-            'x-yun-svc-type': '1',
             'x-SvcType': '1',
-            'x-yun-module-type': '100',
-            'x-yun-app-channel': '10000034',
-            'x-yun-api-version': 'v1',
-            'x-yun-client-info': '||9|7.17.2|chrome|143.0.0.0|ff559f01db65afce55f3b4e5d75be4cb||windows 10||zh-CN|||',
-            'X-Deviceinfo': '||9|7.17.2|chrome|143.0.0.0|ff559f01db65afce55f3b4e5d75be4cb||windows 10||zh-CN|||',
             'CMS-DEVICE': 'default',
         };
         try {

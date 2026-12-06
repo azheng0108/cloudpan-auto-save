@@ -58,7 +58,7 @@ onMounted(() => {
   // 初始化暗黑/亮色主题
   initTheme();
 
-  const CURRENT_APP_VERSION = '2.4.16';
+  const CURRENT_APP_VERSION = '2.4.17';
   const VERSION_ACK_KEY = `cloudpan_v${CURRENT_APP_VERSION}_notice_ack`;
 
   function isNoticeAcknowledged(): boolean {

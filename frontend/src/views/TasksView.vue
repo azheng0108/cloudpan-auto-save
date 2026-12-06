@@ -4,10 +4,13 @@ import { taskApi, type TaskItem } from '../api/task';
 import { accountApi, type AccountItem } from '../api/account';
 import { channelApi, type TmdbCandidateItem } from '../api/channel';
 import { pansouApi, type PansouResourceItem } from '../api/pansou';
+import { settingsApi } from '../api/settings';
+import FolderTreeSelector from '../components/FolderTreeSelector.vue';
 import { ElMessage } from 'element-plus';
 import {
   Film,
   Tv,
+  Folder,
   Plus,
   Play,
   RotateCcw,
@@ -41,9 +44,50 @@ const filterStatus = ref<'all' | 'pending' | 'completed' | 'failed'>('all');
 const searchQuery = ref('');
 const executingMap = ref<Record<number, boolean>>({});
 
-// 全局暂存区配置（统一入口）
+// 全局暂存区配置与默认 TMDB 开关（统一入口）
 const stagingFolderId = ref('');
 const stagingFolderName = ref('临时存放');
+const defaultEnableTmdb = ref(true);
+const showFolderSelector = ref(false);
+const resolvingShareCode = ref(false);
+const lastResolvedCode = ref('');
+
+const selectedAccount = computed(() =>
+  accounts.value.find((acc) => String(acc.id) === String(form.accountId)) || null
+);
+const hasAvailableAccount = computed(() =>
+  Boolean(selectedAccount.value && selectedAccount.value.isActive !== false)
+);
+
+function normalizeFolderPath(p?: string): string {
+  return String(p || '')
+    .replace(/\\/g, '/')
+    .split('/')
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .join('/');
+}
+
+function isStagingFolderSelection(folderId?: string, folderName?: string): boolean {
+  const normId = String(folderId || '').trim();
+  const globalId = String(stagingFolderId.value || '').trim();
+  if (globalId && globalId !== '/' && globalId !== '-11' && normId && normId === globalId) {
+    return true;
+  }
+  const normPath = normalizeFolderPath(folderName);
+  const normStagingPath = normalizeFolderPath(stagingFolderName.value);
+  if (normStagingPath && normPath && (normPath === normStagingPath || normPath.startsWith(`${normStagingPath}/`))) {
+    return true;
+  }
+  if (normPath && /暂存/.test(normPath)) {
+    return true;
+  }
+  return false;
+}
+
+const isPureSyncTargetingStaging = computed(() =>
+  !form.enableTaskScraper && hasAvailableAccount.value && isStagingFolderSelection(form.realFolderId, form.realFolderName)
+);
 
 // ================= 页面内联表单控制（零弹窗：直接在页面流中展开与编辑） =================
 const showForm = ref(false);
@@ -164,14 +208,56 @@ async function loadTasks() {
 
 async function loadGlobalConfig() {
   try {
-    const res = await channelApi.getGlobalConfig();
+    const [res, settings] = await Promise.all([
+      channelApi.getGlobalConfig().catch(() => null),
+      settingsApi.getSettings().catch(() => null),
+    ]);
     if (res) {
       if (res.stagingFolderId) stagingFolderId.value = res.stagingFolderId;
       if (res.stagingFolderName) stagingFolderName.value = res.stagingFolderName;
     }
+    if (settings?.task && settings.task.defaultEnableTmdb !== undefined) {
+      defaultEnableTmdb.value = settings.task.defaultEnableTmdb !== false;
+    }
   } catch (err: any) {
     console.warn('获取全局暂存区配置失败，回退默认值:', err.message);
   }
+}
+
+function toggleTaskTmdb(enabled: boolean) {
+  form.enableTaskScraper = enabled;
+  if (!enabled) {
+    clearCandidate();
+    tmdbCandidates.value = [];
+    if (!hasAvailableAccount.value) {
+      form.realFolderId = '';
+      form.realFolderName = '';
+    } else if (!isEditing.value && (!form.realFolderId || (stagingFolderId.value && form.realFolderId === stagingFolderId.value))) {
+      form.realFolderId = '/';
+      form.realFolderName = '根目录 (/)';
+    }
+  } else {
+    if (!hasAvailableAccount.value) {
+      form.realFolderId = '';
+      form.realFolderName = '';
+    } else if (!isEditing.value && (!form.realFolderId || form.realFolderId === '/') && stagingFolderId.value) {
+      form.realFolderId = stagingFolderId.value;
+      form.realFolderName = stagingFolderName.value || '临时存放';
+    }
+  }
+}
+
+function handleFolderSelected(folder: { id: string; name: string }) {
+  const normalizedId = folder.id === '-11' ? '/' : (folder.id || '/');
+  const normalizedName = folder.name || '根目录 (/)';
+  if (!form.enableTaskScraper && isStagingFolderSelection(normalizedId, normalizedName)) {
+    ElMessage.warning(
+      `纯云盘同步模式禁止保存到整理暂存区（${stagingFolderName.value || normalizedName}），否则会被自动定时整理接管，请改选其他目录`
+    );
+    return;
+  }
+  form.realFolderId = normalizedId;
+  form.realFolderName = normalizedName;
 }
 
 onMounted(async () => {
@@ -247,30 +333,81 @@ function cleanResourceTitle(raw?: string): { title: string; year: string; episod
   return { title: s, year: extractedYear, episode: extractedEpisode };
 }
 
-// ================= 智能链接解析 =================
+// ================= 智能链接与口令解析 =================
+function extractShareCode(val?: string): string {
+  if (!val) return '';
+  const match = val.match(/\/\*\s*([A-Za-z0-9_-]{4,32})\s*[:：]\//);
+  return match ? match[1] : '';
+}
+
+async function resolveShareCodeInput(rawText: string, force: boolean = false) {
+  const code = extractShareCode(rawText);
+  if (!code) return;
+  if (resolvingShareCode.value) return;
+  if (!force && lastResolvedCode.value === code) return;
+
+  resolvingShareCode.value = true;
+  try {
+    const res = await taskApi.resolveShareCode({
+      accountId: form.accountId || undefined,
+      text: rawText,
+    });
+    if (res && res.linkID) {
+      lastResolvedCode.value = code;
+      form.shareLink = res.url || `https://yun.139.com/shareweb/#/w/i/${res.linkID}`;
+      if (res.passwd && !form.accessCode) {
+        form.accessCode = res.passwd.trim();
+      }
+      const rawName = (res.lkName || res.firstFileName || '').trim();
+      if (rawName && (!form.resourceName || !form.resourceName.trim())) {
+        const { title: cleanTitle, year } = cleanResourceTitle(rawName);
+        const finalTitle = cleanTitle || rawName;
+        form.resourceName = finalTitle;
+        if (form.enableTaskScraper) {
+          searchTmdbCandidates({ queryOverride: finalTitle, yearOverride: year });
+        }
+      }
+      ElMessage.success(`已识别 139 口令「/*${code}:/」→ 《${rawName || res.linkID}》`);
+    }
+  } catch (err: any) {
+    ElMessage.warning(`139 口令自动解析失败：${err.message || '请检查账号登录状态或口令有效性'}`);
+  } finally {
+    resolvingShareCode.value = false;
+  }
+}
+
 function handleShareLinkInput(val: string) {
   if (!val) return;
-  // 智能识别 139 分享链接与提取码（兼容完整分享文案）
+  // 智能识别 139 分享链接、口令（/*xxx:/）与提取码（兼容完整分享文案）
   const urlMatch = val.match(/(https?:\/\/(?:caiyun|yun)\.139\.com\/\S+)/i);
   const codeMatch = val.match(/(?:提取码|访问码|密码|提取|pwd|code)[:：\s]*([a-zA-Z0-9]{4,8})/i);
+  const linkCode = extractShareCode(val);
 
-  if (urlMatch) {
-    form.shareLink = urlMatch[1].replace(/[，,。！\s]+$/, '');
-  }
   if (codeMatch && !form.accessCode) {
     form.accessCode = codeMatch[1].trim();
     ElMessage.success('已自动解析提取码: ' + form.accessCode);
+  }
+
+  if (urlMatch) {
+    form.shareLink = urlMatch[1].replace(/[，,。！\s]+$/, '');
+  } else if (linkCode) {
+    form.shareLink = `/*${linkCode}:/`;
+    resolveShareCodeInput(val);
+    return;
   }
 
   // 若尚未填写影视剧名称，尝试从分享文案前半截智能提取规范片名
   if (!form.resourceName || !form.resourceName.trim()) {
     const textWithoutUrl = val
       .replace(/(https?:\/\/\S+)/gi, '')
+      .replace(/\/\*\s*[A-Za-z0-9_-]{4,32}\s*[:：]\//g, '')
       .replace(/(?:提取码|访问码|密码|提取|pwd|code)[:：\s]*[a-zA-Z0-9]{4,8}/gi, '');
-    const { title: cleanTitle, year, episode } = cleanResourceTitle(textWithoutUrl);
+    const { title: cleanTitle, year } = cleanResourceTitle(textWithoutUrl);
     if (cleanTitle) {
       form.resourceName = cleanTitle;
-      searchTmdbCandidates({ queryOverride: cleanTitle, yearOverride: year });
+      if (form.enableTaskScraper) {
+        searchTmdbCandidates({ queryOverride: cleanTitle, yearOverride: year });
+      }
     }
   }
 }
@@ -279,6 +416,11 @@ function handleShareLinkInput(val: string) {
 function handleShareLinkBlur() {
   const val = (form.shareLink || '').trim();
   if (!val) return;
+  // 若输入是 139 口令（/*xxx:/），自动触发解析，不误判为片名
+  if (extractShareCode(val)) {
+    resolveShareCodeInput(val);
+    return;
+  }
   // 若输入不包含网址特征（http 或 139.com），而明显是中文影视剧名（如 "仙逆"、"凡人修仙传"）
   const isUrl = /^https?:\/\//i.test(val) || /(?:caiyun|yun)\.139\.com/i.test(val);
   if (!isUrl) {
@@ -289,7 +431,9 @@ function handleShareLinkBlur() {
       form.resourceName = candidateTitle;
       form.shareLink = '';
       ElMessage.info(`检测到输入内容为片名「${candidateTitle}」，已自动移至影视名称栏`);
-      searchTmdbCandidates({ queryOverride: candidateTitle, yearOverride: year });
+      if (form.enableTaskScraper) {
+        searchTmdbCandidates({ queryOverride: candidateTitle, yearOverride: year });
+      }
     }
   }
 }
@@ -483,7 +627,9 @@ function applyPansouCandidate(item: PansouResourceItem) {
   const targetTitle = cleanTitle || form.resourceName || '';
   if (targetTitle) {
     form.resourceName = targetTitle;
-    searchTmdbCandidates({ queryOverride: targetTitle, yearOverride: year });
+    if (form.enableTaskScraper) {
+      searchTmdbCandidates({ queryOverride: targetTitle, yearOverride: year });
+    }
   }
 
   // 选用资源后，平滑切回「已有链接」确认表单
@@ -534,15 +680,20 @@ function openInlineAddForm() {
   pansouCandidates.value = [];
   pansouError.value = "";
   hasSearched.value = false;
+  resolvingShareCode.value = false;
+  lastResolvedCode.value = '';
 
+  const initEnableTmdb = defaultEnableTmdb.value;
+  const firstActiveAcc = accounts.value.find((a) => a.isActive !== false) || accounts.value[0];
+  const hasReadyAcc = Boolean(firstActiveAcc && firstActiveAcc.isActive !== false);
   Object.assign(form, {
     id: 0,
-    accountId: accounts.value.length > 0 ? accounts.value[0].id : '',
+    accountId: firstActiveAcc ? firstActiveAcc.id : '',
     shareLink: '',
     accessCode: '',
     resourceName: '',
-    realFolderId: stagingFolderId.value || '/',
-    realFolderName: stagingFolderName.value || '临时存放',
+    realFolderId: hasReadyAcc ? (initEnableTmdb ? (stagingFolderId.value || '/') : '/') : '',
+    realFolderName: hasReadyAcc ? (initEnableTmdb ? (stagingFolderName.value || '临时存放') : '根目录 (/)') : '',
     totalEpisodes: '' as any,
     currentEpisodes: 0,
     status: 'pending',
@@ -551,7 +702,7 @@ function openInlineAddForm() {
     cronExpression: '0 */2 * * *',
     tmdbId: '',
     videoType: 'tv',
-    enableTaskScraper: true,
+    enableTaskScraper: initEnableTmdb,
     posterPath: '',
     remark: '',
   });
@@ -565,6 +716,8 @@ function openInlineAddForm() {
 function openInlineEditForm(task: TaskItem) {
   isEditing.value = true;
   tmdbCandidates.value = [];
+  resolvingShareCode.value = false;
+  lastResolvedCode.value = '';
 
   let poster = task.posterPath || '';
   if (!poster && task.tmdbContent) {
@@ -601,7 +754,7 @@ function openInlineEditForm(task: TaskItem) {
     cronExpression: exp,
     tmdbId: task.tmdbId || '',
     videoType: (task.videoType as any) || 'tv',
-    enableTaskScraper: task.enableTaskScraper ?? true,
+    enableTaskScraper: task.enableTaskScraper === false ? false : Boolean(task.enableTaskScraper || task.tmdbId),
     posterPath: poster,
     remark: task.remark || '',
   });
@@ -655,20 +808,28 @@ async function handleSubmit() {
     return;
   }
   if (!form.resourceName.trim()) {
-    ElMessage.warning('请输入剧集/任务名称，或通过 TMDB 检索选定');
+    ElMessage.warning(form.enableTaskScraper ? '请输入剧集/任务名称，或通过 TMDB 检索选定' : '请输入任务/目录名称');
     return;
   }
-  if (!form.tmdbId) {
-    ElMessage.warning('追更任务必须关联 TMDB，请点击“智能匹配”检索并选择对应影视作品');
+  if (form.enableTaskScraper && !form.tmdbId) {
+    ElMessage.warning('当前已开启“关联 TMDB 智能整理”，请点击“智能匹配”选定作品，或关闭开关切换为纯云盘同步');
     return;
   }
 
-  const effectiveFolderId = form.realFolderId || '/';
+  const effectiveFolderId = form.realFolderId === '-11' ? '/' : (form.realFolderId || '/');
   const effectiveFolderName = form.realFolderName || '根目录 (/)';
+  const useTmdb = Boolean(form.enableTaskScraper);
+
+  if (!useTmdb && isStagingFolderSelection(effectiveFolderId, effectiveFolderName)) {
+    ElMessage.warning(
+      `纯云盘同步模式禁止保存到整理暂存区（${stagingFolderName.value || effectiveFolderName}），请重新选择非暂存区目录`
+    );
+    return;
+  }
 
   submitting.value = true;
   try {
-    const tmdbPayloadObj = (form.posterPath || form.tmdbId) ? {
+    const tmdbPayloadObj = useTmdb && (form.posterPath || form.tmdbId) ? {
       id: Number(form.tmdbId) || form.tmdbId,
       tmdbId: Number(form.tmdbId) || form.tmdbId,
       title: form.resourceName.trim(),
@@ -686,6 +847,7 @@ async function handleSubmit() {
       shareLink: form.shareLink.trim(),
       accessCode: form.accessCode.trim(),
       targetFolderId: effectiveFolderId,
+      targetFolder: effectiveFolderName === '根目录 (/)' ? '/' : effectiveFolderName,
       realFolderId: effectiveFolderId,
       realFolderName: effectiveFolderName,
       resourceName: form.resourceName.trim(),
@@ -694,10 +856,10 @@ async function handleSubmit() {
       status: form.status,
       enableCron: form.enableCron,
       cronExpression: form.enableCron ? form.cronExpression : '',
-      tmdbId: form.tmdbId || '',
+      tmdbId: useTmdb ? (form.tmdbId || '') : '',
       videoType: form.videoType,
-      enableTaskScraper: form.enableTaskScraper,
-      posterPath: form.posterPath || '',
+      enableTaskScraper: useTmdb,
+      posterPath: useTmdb ? (form.posterPath || '') : '',
       tmdbContent: tmdbPayloadObj ? JSON.stringify(tmdbPayloadObj) : '',
       remark: form.remark.trim(),
     };
@@ -1189,72 +1351,144 @@ function getErrorTier(errText?: string) {
         </div>
       </div>
 
-      <!-- 模式 1: 完整的追更配置表单 -->
+      <!-- 模式 1: 完整的追更配置表单（紧凑网格布局，所有同行标签与输入框严格齐平） -->
       <form v-show="activeAddMode === 'link' || isEditing" @submit.prevent="handleSubmit" class="space-y-4">
-        <!-- 阶段 1: 资源链接与提取码（同一行自然联动，动线顺畅） -->
-        <div class="grid grid-cols-1 md:grid-cols-4 gap-4">
-          <!-- 139 云盘分享链接 (占 3 列) -->
-          <div class="md:col-span-3">
-            <div class="flex items-center justify-between mb-1.5">
-              <label class="block text-xs font-semibold text-gray-700 dark:text-gray-300">
-                139 云盘分享链接 <span class="text-red-500">*</span>
+        <!-- 第 1 行: 链接/口令（适度宽度）+ 提取码 + 总集数 + 备注 -->
+        <div class="grid grid-cols-1 md:grid-cols-12 gap-4">
+          <div class="md:col-span-5">
+            <div class="h-6 flex items-center justify-between mb-1.5">
+              <label class="text-xs font-semibold text-gray-700 dark:text-gray-300">
+                139 分享链接 / 口令 <span class="text-red-500">*</span>
               </label>
               <div class="flex items-center gap-1.5">
                 <button
+                  v-if="extractShareCode(form.shareLink)"
                   type="button"
-                  class="cursor-pointer inline-flex items-center gap-1 text-[11px] font-medium px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:border-slate-300 dark:hover:border-slate-600 transition-all"
-                  title="从剪贴板读取并解析链接与提取码"
+                  class="cursor-pointer inline-flex items-center gap-1 text-[11px] font-medium h-6 px-2 rounded-md border border-blue-200 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/40 text-blue-600 dark:text-blue-300 hover:border-blue-300 transition-all disabled:opacity-50"
+                  :disabled="resolvingShareCode"
+                  title="通过 139 官方接口将 /*口令:/ 解析为分享外链"
+                  @click="resolveShareCodeInput(form.shareLink, true)"
+                >
+                  <RefreshCw class="w-3 h-3" :class="{ 'animate-spin': resolvingShareCode }" />
+                  <span>{{ resolvingShareCode ? '解析中...' : '解析口令' }}</span>
+                </button>
+                <button
+                  type="button"
+                  class="cursor-pointer inline-flex items-center gap-1 text-[11px] font-medium h-6 px-2 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:border-slate-300 dark:hover:border-slate-600 transition-all"
+                  title="从剪贴板读取并解析链接、口令与提取码"
                   @click="handlePasteShareLink"
                 >
                   <Copy class="w-3 h-3 text-slate-400" />
-                  <span>剪贴板粘贴</span>
+                  <span>粘贴</span>
                 </button>
               </div>
             </div>
             <input
               v-model="form.shareLink"
               type="text"
-              placeholder="https://yun.139.com/shareweb/#/w/i/..."
-              class="input-base text-xs font-mono w-full"
+              placeholder="粘贴 139 分享链接或 /*口令:/"
+              class="input-base !h-9 text-xs font-mono w-full"
               required
               @input="handleShareLinkInput(form.shareLink)"
               @blur="handleShareLinkBlur"
             />
           </div>
 
-          <!-- 访问提取码 (占 1 列，紧挨链接) -->
-          <div>
-            <label class="block text-xs font-semibold text-gray-700 dark:text-gray-300 mb-1.5">
-              访问提取码 (可选)
-            </label>
+          <div class="md:col-span-2">
+            <div class="h-6 flex items-center mb-1.5">
+              <label class="text-xs font-semibold text-gray-700 dark:text-gray-300">
+                提取码 (选填)
+              </label>
+            </div>
             <input
               v-model="form.accessCode"
               type="text"
-              placeholder="无密码则留空"
-              class="input-base text-xs font-mono w-full"
+              placeholder="无则留空"
+              class="input-base !h-9 text-xs font-mono w-full"
+            />
+          </div>
+
+          <div class="md:col-span-2">
+            <div class="h-6 flex items-center mb-1.5">
+              <label class="text-xs font-semibold text-gray-700 dark:text-gray-300">
+                总集数 (选填)
+              </label>
+            </div>
+            <input
+              v-model="form.totalEpisodes"
+              type="number"
+              min="1"
+              placeholder="连载留空"
+              class="input-base !h-9 text-xs font-mono w-full"
+            />
+          </div>
+
+          <div class="md:col-span-3">
+            <div class="h-6 flex items-center mb-1.5">
+              <label class="text-xs font-semibold text-gray-700 dark:text-gray-300">
+                任务备注 (选填)
+              </label>
+            </div>
+            <input
+              v-model="form.remark"
+              type="text"
+              placeholder="例如: 某论坛更新"
+              class="input-base !h-9 text-xs w-full"
             />
           </div>
         </div>
 
-        <!-- 阶段 2: 影视识别与转存账号（核心业务对称排布） -->
+        <!-- 第 2 行: 整理与同步模式 + 影视名称与 TMDB 匹配 -->
         <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
-          <!-- 影视剧集名称与智能匹配 + 盘搜找资源 -->
           <div>
-            <div class="flex items-center justify-between mb-1.5">
-              <label class="block text-xs font-semibold text-gray-700 dark:text-gray-300">
-                影视名称与 TMDB 匹配 <span class="text-red-500">*</span>
+            <div class="h-6 flex items-center justify-between mb-1.5">
+              <label class="text-xs font-semibold text-gray-700 dark:text-gray-300">
+                整理与同步模式
+              </label>
+              <span class="text-[11px]" :class="form.enableTaskScraper ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-400'">
+                {{ form.enableTaskScraper ? 'TMDB 智能整理' : '纯云盘增量同步' }}
+              </span>
+            </div>
+            <div class="h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/50 flex items-center justify-between gap-2">
+              <div class="flex items-center gap-2 min-w-0">
+                <ShieldCheck class="w-4 h-4 shrink-0" :class="form.enableTaskScraper ? 'text-emerald-500' : 'text-slate-400'" />
+                <span class="text-xs text-slate-700 dark:text-slate-200 truncate">
+                  关联 TMDB 智能整理（可选）
+                </span>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                :aria-checked="form.enableTaskScraper"
+                class="relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none"
+                :class="form.enableTaskScraper ? 'bg-emerald-600' : 'bg-slate-300 dark:bg-slate-600'"
+                @click="toggleTaskTmdb(!form.enableTaskScraper)"
+              >
+                <span
+                  class="pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow-sm ring-0 transition duration-200 ease-in-out"
+                  :class="form.enableTaskScraper ? 'translate-x-4' : 'translate-x-0'"
+                />
+              </button>
+            </div>
+          </div>
+
+          <div>
+            <div class="h-6 flex items-center justify-between mb-1.5">
+              <label class="text-xs font-semibold text-gray-700 dark:text-gray-300">
+                {{ form.enableTaskScraper ? '影视名称与 TMDB 匹配' : '任务 / 保存目录名称' }} <span class="text-red-500">*</span>
               </label>
             </div>
             <div class="flex items-center gap-2">
               <input
                 v-model="form.resourceName"
                 type="text"
-                placeholder="例如: 凡人修仙传 / 仙逆"
-                class="input-base text-xs flex-1"
+                :placeholder="form.enableTaskScraper ? '例如: 凡人修仙传 / 仙逆' : '例如: 学习资料 / 凡人修仙传'"
+                class="input-base !h-9 text-xs flex-1"
                 required
                 @input="handleResourceNameInput"
               />
               <button
+                v-if="form.enableTaskScraper"
                 type="button"
                 class="btn-default text-xs h-9 px-3 shrink-0 flex items-center gap-1 cursor-pointer font-medium"
                 :disabled="tmdbSearching"
@@ -1265,39 +1499,13 @@ function getErrorTier(errText?: string) {
                 <Search v-else class="w-3.5 h-3.5 text-blue-500" />
                 <span>{{ tmdbSearching ? '检索中...' : '智能匹配' }}</span>
               </button>
-              <button
-                v-if="!isEditing"
-                type="button"
-                class="btn-default text-xs h-9 px-3 shrink-0 flex items-center gap-1 cursor-pointer font-medium text-slate-600 dark:text-slate-300 hover:text-blue-600 dark:hover:text-blue-400"
-                title="携带当前片名快速全网检索 139 网盘资源"
-                @click="handlePansouFromTitle"
-              >
-                <Compass class="w-3.5 h-3.5 text-indigo-500" />
-                <span>盘搜找资源</span>
-              </button>
             </div>
-          </div>
-
-          <!-- 139 账号选择 -->
-          <div>
-            <label class="block text-xs font-semibold text-gray-700 dark:text-gray-300 mb-1.5">
-              139 移动云盘账号 <span class="text-red-500">*</span>
-            </label>
-            <select
-              v-model="form.accountId"
-              class="input-base text-xs w-full bg-white dark:bg-slate-900"
-              required
-            >
-              <option v-for="acc in accounts" :key="acc.id" :value="acc.id">
-                {{ acc.alias || acc.username }} (ID: {{ acc.id }})
-              </option>
-            </select>
           </div>
         </div>
 
         <!-- TMDB 已绑定条目卡片 -->
         <div
-          v-if="form.tmdbId"
+          v-if="form.enableTaskScraper && form.tmdbId"
           class="p-4 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200/80 dark:border-emerald-800/60 flex items-center justify-between"
         >
           <div class="flex items-center gap-3.5">
@@ -1341,7 +1549,7 @@ function getErrorTier(errText?: string) {
         </div>
 
         <!-- TMDB 候选卡片列表 -->
-        <div v-if="tmdbCandidates.length > 0 && !form.tmdbId" class="space-y-2">
+        <div v-if="form.enableTaskScraper && tmdbCandidates.length > 0 && !form.tmdbId" class="space-y-2">
           <p class="text-xs font-semibold text-slate-500">
             检索到 {{ tmdbCandidates.length }} 条候选作品，请点击选定匹配条目：
           </p>
@@ -1379,12 +1587,104 @@ function getErrorTier(errText?: string) {
           </div>
         </div>
 
-        <!-- 阶段 3: 调度策略与选填项（左右平衡对称） -->
+        <!-- 第 3 行: 139 移动云盘账号 * + 云盘保存目标目录 *（双必填同行，消除重复跳转） -->
         <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
-          <!-- 追更轮询周期 -->
           <div>
-            <div class="flex items-center justify-between mb-1.5">
-              <label class="block text-xs font-semibold text-gray-700 dark:text-gray-300">
+            <div class="h-6 flex items-center justify-between mb-1.5">
+              <label class="text-xs font-semibold text-gray-700 dark:text-gray-300">
+                139 移动云盘账号 <span class="text-red-500">*</span>
+              </label>
+            </div>
+            <select
+              v-if="accounts.length > 0"
+              v-model="form.accountId"
+              class="input-base !h-9 text-xs w-full bg-white dark:bg-slate-900"
+              required
+            >
+              <option v-for="acc in accounts" :key="acc.id" :value="acc.id">
+                {{ acc.alias || acc.username }} (ID: {{ acc.id }}){{ acc.isActive === false ? ' - 凭证失效' : '' }}
+              </option>
+            </select>
+            <div
+              v-else
+              class="h-9 px-3 rounded-lg border border-amber-200 dark:border-amber-800/70 bg-amber-50/70 dark:bg-amber-950/20 flex items-center justify-between gap-2 text-xs text-amber-700 dark:text-amber-300"
+            >
+              <span class="truncate">尚未登录 139 云盘账号</span>
+              <router-link
+                to="/accounts"
+                class="shrink-0 font-semibold text-amber-800 dark:text-amber-200 underline hover:opacity-80"
+              >
+                去扫码登录
+              </router-link>
+            </div>
+          </div>
+
+          <div>
+            <div class="h-6 flex items-center justify-between mb-1.5">
+              <label class="text-xs font-semibold text-gray-700 dark:text-gray-300">
+                云盘保存目标目录 <span class="text-red-500">*</span>
+              </label>
+              <span v-if="form.enableTaskScraper && hasAvailableAccount" class="text-[11px] text-emerald-600 dark:text-emerald-400">
+                由整理中心统一接管
+              </span>
+              <span v-else-if="!form.enableTaskScraper && hasAvailableAccount" class="text-[11px] text-amber-600 dark:text-amber-400">
+                请勿选择整理暂存区
+              </span>
+            </div>
+
+            <!-- 未登录或账号失效：仅简洁提示依赖账号登录，不重复放跳转按钮，也不误显示根目录 -->
+            <div
+              v-if="!hasAvailableAccount"
+              class="h-9 px-3 rounded-lg border border-dashed border-slate-300 dark:border-slate-700 bg-slate-50/60 dark:bg-slate-800/40 flex items-center gap-2 text-xs text-slate-400"
+            >
+              <Folder class="w-4 h-4 shrink-0 text-slate-300 dark:text-slate-600" />
+              <span class="truncate">请先在左侧登录 139 云盘账号后选择保存目录</span>
+            </div>
+
+            <!-- TMDB 整理模式：展示自动汇入暂存区 -->
+            <div
+              v-else-if="form.enableTaskScraper"
+              class="h-9 px-3 rounded-lg border border-emerald-200/80 dark:border-emerald-800/60 bg-emerald-50/50 dark:bg-emerald-950/20 flex items-center gap-2 text-xs text-emerald-700 dark:text-emerald-300"
+            >
+              <Folder class="w-4 h-4 shrink-0 text-emerald-500" />
+              <span class="truncate">自动汇入暂存区（{{ stagingFolderName || '临时存放' }}）并规范归档</span>
+            </div>
+
+            <!-- 纯云盘同步模式且已登录账号：显示已选目录与选择按钮（若指向暂存区则标红告警） -->
+            <div
+              v-else
+              class="h-9 pl-3 pr-1.5 rounded-lg border flex items-center justify-between gap-2"
+              :class="isPureSyncTargetingStaging
+                ? 'border-amber-400 dark:border-amber-700 bg-amber-50/70 dark:bg-amber-950/30'
+                : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900'"
+            >
+              <div class="flex items-center gap-2 min-w-0">
+                <AlertTriangle v-if="isPureSyncTargetingStaging" class="w-4 h-4 shrink-0 text-amber-500" />
+                <Folder v-else class="w-4 h-4 shrink-0 text-sky-500" />
+                <span
+                  class="text-xs font-mono truncate"
+                  :class="isPureSyncTargetingStaging ? 'text-amber-700 dark:text-amber-300 font-medium' : 'text-slate-700 dark:text-slate-200'"
+                  :title="isPureSyncTargetingStaging ? '纯云盘同步禁止落入整理暂存区，请重新选择目录' : (form.realFolderName || '根目录 (/)')"
+                >
+                  {{ isPureSyncTargetingStaging ? `禁止落入暂存区 (${form.realFolderName})，请改选目录` : (form.realFolderName || '根目录 (/)') }}
+                </span>
+              </div>
+              <button
+                type="button"
+                class="btn-default text-[11px] !h-6.5 px-2.5 shrink-0 flex items-center gap-1 cursor-pointer"
+                @click="showFolderSelector = true"
+              >
+                <span>选择目录</span>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <!-- 第 4 行: 追更轮询周期 + 提交操作栏（左右齐平收尾） -->
+        <div class="pt-1 flex flex-col md:flex-row md:items-end justify-between gap-4">
+          <div class="flex-1 min-w-0">
+            <div class="h-6 flex items-center justify-between mb-1.5">
+              <label class="text-xs font-semibold text-gray-700 dark:text-gray-300">
                 追更轮询周期
               </label>
               <button
@@ -1395,7 +1695,7 @@ function getErrorTier(errText?: string) {
                 {{ showCustomCron ? '收起自定义' : '自定义 Cron' }}
               </button>
             </div>
-            <div class="grid grid-cols-2 sm:grid-cols-4 gap-1.5 mb-1.5">
+            <div class="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
               <button
                 v-for="p in [
                   { id: '30m', label: '30分钟 (急速)' },
@@ -1405,7 +1705,7 @@ function getErrorTier(errText?: string) {
                 ]"
                 :key="p.id"
                 type="button"
-                class="px-2 py-1.5 text-[11px] rounded border transition-all cursor-pointer text-center"
+                class="h-9 px-2 text-[11px] rounded-lg border transition-all cursor-pointer text-center flex items-center justify-center"
                 :class="form.cronPreset === p.id ? 'bg-blue-50 dark:bg-blue-950/60 border-blue-500 text-blue-600 dark:text-blue-400 font-bold' : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400 hover:border-slate-300 dark:hover:border-slate-600'"
                 @click="handleCronPresetChange(p.id)"
               >
@@ -1417,58 +1717,27 @@ function getErrorTier(errText?: string) {
               v-model="form.cronExpression"
               type="text"
               placeholder="Cron 表达式，如: 0 */2 * * *"
-              class="input-base text-xs font-mono w-full"
+              class="input-base !h-9 text-xs font-mono w-full mt-2"
             />
           </div>
 
-          <!-- 右列: 总集数与任务备注紧凑并排 (绝不预填任何字符，保持纯净) -->
-          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <!-- 追更总集数 -->
-            <div>
-              <label class="block text-xs font-semibold text-gray-700 dark:text-gray-300 mb-1.5">
-                总集数目标 (选填)
-              </label>
-              <input
-                v-model="form.totalEpisodes"
-                type="number"
-                min="1"
-                placeholder="连载中留空 (如: 12)"
-                class="input-base text-xs font-mono w-full"
-              />
-            </div>
-
-            <!-- 任务备注 -->
-            <div>
-              <label class="block text-xs font-semibold text-gray-700 dark:text-gray-300 mb-1.5">
-                任务备注 (选填)
-              </label>
-              <input
-                v-model="form.remark"
-                type="text"
-                placeholder="例如: 某论坛更新"
-                class="input-base text-xs w-full"
-              />
-            </div>
+          <div class="flex items-center justify-end gap-2.5 shrink-0">
+            <button
+              type="button"
+              class="btn-default text-xs h-9 px-4 cursor-pointer"
+              @click="closeInlineForm"
+            >
+              取消
+            </button>
+            <button
+              type="submit"
+              class="btn-primary text-xs h-9 px-5 font-semibold flex items-center gap-1.5 shadow-sm cursor-pointer"
+              :disabled="submitting"
+            >
+              <RefreshCw v-if="submitting" class="w-3.5 h-3.5 animate-spin" />
+              <span>{{ submitting ? '保存中...' : (isEditing ? '保存修改并更新追更配置' : '立即创建追更任务') }}</span>
+            </button>
           </div>
-        </div>
-
-        <!-- 表单操作按钮栏 -->
-        <div class="pt-3 border-t border-gray-100 dark:border-gray-800 flex items-center justify-end gap-2.5">
-          <button
-            type="button"
-            class="btn-default text-xs h-9 px-4 cursor-pointer"
-            @click="closeInlineForm"
-          >
-            取消
-          </button>
-          <button
-            type="submit"
-            class="btn-primary text-xs h-9 px-5 font-semibold flex items-center gap-1.5 shadow-sm cursor-pointer"
-            :disabled="submitting"
-          >
-            <RefreshCw v-if="submitting" class="w-3.5 h-3.5 animate-spin" />
-            <span>{{ submitting ? '保存中...' : (isEditing ? '保存修改并更新追更配置' : '立即创建追更任务') }}</span>
-          </button>
         </div>
       </form>
     </div>
@@ -1572,6 +1841,13 @@ function getErrorTier(errText?: string) {
                   >
                     <ShieldCheck class="w-3 h-3" />
                     <span>TMDB: {{ task.tmdbId }}</span>
+                  </span>
+                  <span
+                    v-else
+                    class="px-1.5 py-0.5 font-semibold bg-sky-50 dark:bg-sky-950/60 text-sky-600 dark:text-sky-400 border border-sky-200/60 dark:border-sky-800/60 rounded flex items-center gap-0.5"
+                  >
+                    <HardDrive class="w-3 h-3" />
+                    <span>纯云盘同步</span>
                   </span>
                   <span class="px-1.5 py-0.5 bg-slate-100 dark:bg-slate-800 text-slate-500 rounded">
                     账号: {{ task.account?.username || '默认' }}
@@ -1775,6 +2051,14 @@ function getErrorTier(errText?: string) {
         </div>
       </div>
     </div>
+    <!-- 云盘目标目录选择器弹窗（纯云盘同步模式） -->
+    <FolderTreeSelector
+      v-model="showFolderSelector"
+      :account-id="form.accountId"
+      :accounts="accounts"
+      title="选择云盘保存目标目录"
+      @select="handleFolderSelected"
+    />
   </div>
 </template>
 

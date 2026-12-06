@@ -3,14 +3,23 @@
  * 基于 Reed-Solomon 纠错与标准 QRCode 规范 (qrcode-generator 1.4.4)
  */
 
-// 嵌入轻量自包含核心
+// 嵌入轻量自包含核心（兼容 dist 编译目录与 src 源码目录）
 let qrcodeLib;
 try {
     const fs = require('fs');
     const path = require('path');
-    const minCode = fs.readFileSync(path.join(__dirname, 'qrcode-core.min.js'), 'utf8');
-    const fn = new Function('module', 'exports', minCode + '\nreturn qrcode;');
-    qrcodeLib = fn({}, {});
+    const candidates = [
+        path.join(__dirname, 'qrcode-core.min.js'),
+        path.resolve(__dirname, '../../src/utils/qrcode-core.min.js'),
+    ];
+    const coreFile = candidates.find((p) => fs.existsSync(p));
+    if (coreFile) {
+        const minCode = fs.readFileSync(coreFile, 'utf8');
+        const fn = new Function('module', 'exports', minCode + '\nreturn qrcode;');
+        qrcodeLib = fn({}, {});
+    } else {
+        qrcodeLib = null;
+    }
 } catch (_) {
     // 容灾兜底
     qrcodeLib = null;

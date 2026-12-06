@@ -29,9 +29,11 @@ class CreateTaskDto {
         this.enableSystemProxy = data?.enableSystemProxy; // 启用系统代理
         this.isFolder = data?.isFolder; // 是否是文件夹
         this.disableRename = data?.disableRename ?? null; // 禁用自动命名（true=禁用，null/false=使用全局模板）
-        this.tmdbId = data?.tmdbId || ''; // 绑定的 TMDB ID
+        this.tmdbId = data?.tmdbId ? String(data.tmdbId).trim() : ''; // 绑定的 TMDB ID（可选）
         this.videoType = data?.videoType || 'tv'; // 影视分类：tv | movie
-        this.enableTaskScraper = data?.enableTaskScraper ?? false; // 是否启用 TMDB 规范整理归档
+        this.enableTaskScraper = data?.enableTaskScraper !== undefined && data?.enableTaskScraper !== null
+            ? Boolean(data.enableTaskScraper)
+            : Boolean(this.tmdbId); // 是否启用 TMDB 规范整理归档（未显式传参时，有 tmdbId 则默认开启）
         this.posterPath = data?.posterPath || '';
         this.tmdbContent = data?.tmdbContent || '';
     }
@@ -39,7 +41,6 @@ class CreateTaskDto {
     validate() {
         if (!this.accountId) throw new Error('账号ID不能为空');
         if (!this.shareLink) throw new Error('分享链接不能为空');
-        if (!this.tmdbId) throw new Error('追更任务必须关联 TMDB ID（tmdbId 不能为空）');
         if (!this.targetFolderId) throw new Error('目标目录不能为空');
         if (this.matchPattern && !this.matchValue) throw new Error('填了匹配模式, 那么匹配值就必须填');
         if (this.matchOperator && !['lt', 'eq', 'gt', 'contains', 'notContains'].includes(this.matchOperator)) {
