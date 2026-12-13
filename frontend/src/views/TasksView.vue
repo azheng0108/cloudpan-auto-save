@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, reactive, nextTick, watch } from 'vue';
+import { useRoute, useRouter } from 'vue-router';
 import { taskApi, type TaskItem } from '../api/task';
 import { accountApi, type AccountItem } from '../api/account';
 import { channelApi, type TmdbCandidateItem } from '../api/channel';
@@ -37,6 +38,8 @@ import {
 } from 'lucide-vue-next';
 
 // ================= 基础状态 =================
+const route = useRoute();
+const router = useRouter();
 const loading = ref(false);
 const tasks = ref<TaskItem[]>([]);
 const accounts = ref<AccountItem[]>([]);
@@ -260,9 +263,79 @@ function handleFolderSelected(folder: { id: string; name: string }) {
   form.realFolderName = normalizedName;
 }
 
+function applyRoutePrefillIfNeeded() {
+  const q = route.query;
+  if (!q || Object.keys(q).length === 0) return;
+
+  if (q.search && typeof q.search === 'string') {
+    searchQuery.value = q.search.trim();
+    router.replace({ path: '/tasks' });
+    return;
+  }
+
+  if (q.create !== '1') return;
+
+  openInlineAddForm();
+  const useTmdbPrefill = q.enableTmdb !== '0';
+  toggleTaskTmdb(useTmdbPrefill);
+
+  const tmdbId = typeof q.tmdbId === 'string' ? q.tmdbId.trim() : '';
+  const videoType = q.videoType === 'movie' ? 'movie' : 'tv';
+  const title = typeof q.title === 'string' ? q.title.trim() : '';
+  const year = typeof q.year === 'string' ? q.year.trim() : '';
+  const posterPath = typeof q.posterPath === 'string' ? q.posterPath.trim() : '';
+  const totalEpisodes = Number(q.totalEpisodes) || 0;
+  const shareUrl = typeof q.shareUrl === 'string' ? q.shareUrl.trim() : '';
+  const accessCode = typeof q.accessCode === 'string' ? q.accessCode.trim() : '';
+
+  form.videoType = videoType;
+  form.enableTaskScraper = useTmdbPrefill;
+  if (title) form.resourceName = title;
+  if (tmdbId) form.tmdbId = tmdbId;
+  if (posterPath) form.posterPath = posterPath;
+  if (totalEpisodes > 0 && videoType === 'tv') {
+    form.totalEpisodes = totalEpisodes;
+  }
+
+  if (tmdbId && title) {
+    selectedCandidate.value = {
+      id: Number(tmdbId) || 0,
+      tmdbId: Number(tmdbId) || 0,
+      title,
+      chineseTitle: title,
+      mediaType: videoType,
+      posterPath,
+      year,
+    };
+  }
+
+  if (shareUrl) {
+    form.shareLink = shareUrl;
+  }
+  if (accessCode) {
+    form.accessCode = accessCode;
+  }
+
+  if (shareUrl && extractShareCode(shareUrl)) {
+    resolveShareCodeInput(shareUrl);
+  }
+
+  router.replace({ path: '/tasks' });
+}
+
 onMounted(async () => {
   await Promise.all([loadAccounts(), loadTasks(), loadGlobalConfig()]);
+  applyRoutePrefillIfNeeded();
 });
+
+watch(
+  () => route.query,
+  (q) => {
+    if (q && (q.create === '1' || q.search)) {
+      applyRoutePrefillIfNeeded();
+    }
+  }
+);
 
 /**
  * 影视标题规范化提纯清洗工具：

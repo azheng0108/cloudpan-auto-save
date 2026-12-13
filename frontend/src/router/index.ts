@@ -116,6 +116,16 @@ const routes: RouteRecordRaw[] = [
 
       // 分组 3: 影视与媒体中心
       {
+        path: 'discover',
+        name: 'Discover',
+        component: () => import('../views/DiscoverView.vue'),
+        meta: {
+          title: '影视发现',
+          badge: 'TMDB 联动',
+          desc: '聚合热门榜单、多维探索与我的追更日历，一键盘搜 139 资源并创建追更',
+        },
+      },
+      {
         path: 'organize',
         name: 'Organize',
         component: ScrapeView,

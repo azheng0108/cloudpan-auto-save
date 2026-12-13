@@ -168,8 +168,12 @@ AppDataSource.initialize().then(async () => {
         ConfigService.getConfigValue('telegram.bot.chatId'),
         ConfigService.getConfigValue('telegram.bot.enable')
     );
-    // 初始化缓存管理器
-    const folderCache = new CacheManager(parseInt(600));
+    // 初始化缓存管理器（限制最大条目并定期清理过期缓存，防止内存无限增长）
+    const folderCache = new CacheManager(600, { maxSize: 500 });
+    const folderCacheCleanupTimer = setInterval(() => folderCache.cleanup(), 10 * 60 * 1000);
+    if (typeof folderCacheCleanupTimer.unref === 'function') {
+        folderCacheCleanupTimer.unref();
+    }
     // 初始化任务定时器
     await SchedulerService.initTaskJobs(taskRepo, taskService);
 

@@ -14,6 +14,8 @@ const { TgChannelMonitorService } = require('../services/channel/TgChannelMonito
 const { RecognitionEngine } = require('../services/RecognitionEngine');
 const ProxyUtil = require('../utils/ProxyUtil');
 const { registerAccountsRoutes } = require('./api/accounts');
+const { registerDiscoverRoutes } = require('./api/discover');
+const { invalidateDiscoverLocalCache } = require('../services/MediaDiscoverService');
 const { ensureCloud139Account, maskUsername } = require('./api/shared');
 
 const clearAllSessionFiles = async () => {
@@ -50,6 +52,7 @@ const registerApiRoutes = (app, deps) => {
     } = deps;
 
     registerAccountsRoutes(app, deps);
+    registerDiscoverRoutes(app, deps);
 
     app.get('/api/tasks', async (req, res) => {
         const { status, search } = req.query;
@@ -102,6 +105,7 @@ const registerApiRoutes = (app, deps) => {
             const account = await accountRepo.findOneBy({ id: parseInt(req.body.accountId) });
             ensureCloud139Account(account, '任务创建');
             const task = await taskService.createTask(req.body);
+            invalidateDiscoverLocalCache();
             res.json({ success: true, data: task });
         } catch (error) {
             logger.error('任务创建失败', { error: error.message, stack: error.stack });
@@ -114,6 +118,7 @@ const registerApiRoutes = (app, deps) => {
             const taskIds = req.body.taskIds || req.body.ids;
             const deleteCloud = req.body.deleteCloud;
             await taskService.deleteTasks(taskIds, deleteCloud);
+            invalidateDiscoverLocalCache();
             res.json({ success: true });
         } catch (error) {
             res.json({ success: false, error: error.message });
@@ -137,6 +142,7 @@ const registerApiRoutes = (app, deps) => {
         try {
             const deleteCloud = req.body.deleteCloud;
             await taskService.deleteTask(parseInt(req.params.id), deleteCloud);
+            invalidateDiscoverLocalCache();
             res.json({ success: true });
         } catch (error) {
             res.json({ success: false, error: error.message });
@@ -147,6 +153,7 @@ const registerApiRoutes = (app, deps) => {
         try {
             const taskId = parseInt(req.params.id);
             const updatedTask = await taskService.updateTask(taskId, req.body);
+            invalidateDiscoverLocalCache();
             res.json({ success: true, data: updatedTask });
         } catch (error) {
             res.json({ success: false, error: error.message });
@@ -165,6 +172,7 @@ const registerApiRoutes = (app, deps) => {
             const taskName = task.shareFolderName ? `${task.resourceName}/${task.shareFolderName}` : task.resourceName || '未知';
             logTaskEvent(`任务[${taskName}]开始执行`);
             const result = await taskService.processTask(task);
+            invalidateDiscoverLocalCache();
             if (result) {
                 messageUtil.sendMessage(result);
             }
@@ -2957,13 +2965,34 @@ const registerApiRoutes = (app, deps) => {
             const rawPath = req.query.path;
             if (!rawPath) return res.status(400).send('Path required');
             let clean = String(rawPath).trim();
+            const got = require('got');
+
+            // 支持白名单豆瓣官方图片 CDN 代理（带 Referer 防盗链突破，零 SSRF 风险）
+            if (/^https:\/\/img\d*\.doubanio\.com\/view\//i.test(clean)) {
+                try {
+                    const dbResp = await got(clean, {
+                        headers: {
+                            Referer: 'https://movie.douban.com/',
+                            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+                        },
+                        timeout: { request: 7000 },
+                        responseType: 'buffer',
+                    });
+                    if (dbResp.statusCode === 200 && dbResp.body && dbResp.body.length > 0) {
+                        res.setHeader('Content-Type', dbResp.headers['content-type'] || 'image/jpeg');
+                        res.setHeader('Cache-Control', 'public, max-age=604800, immutable');
+                        return res.send(dbResp.body);
+                    }
+                } catch (_) {}
+                return res.status(404).send('Douban poster not found');
+            }
+
             if (clean.startsWith('http')) {
                 const m = clean.match(/\/t\/p\/(?:w\d+|original)(\/[^?#]+)/);
                 clean = m ? m[1] : clean.replace(/^https?:\/\/[^/]+/, '');
             }
             if (!clean.startsWith('/')) clean = '/' + clean;
 
-            const got = require('got');
             const ConfigService = require('../services/ConfigService');
             const proxyAgent = ProxyUtil.getProxyAgent('tmdb');
             const configuredImageDomain = (ConfigService.getConfigValue('tmdb.imageDomain') || 'https://image.tmdb.org').replace(/\/+$/, '');

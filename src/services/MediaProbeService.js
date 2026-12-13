@@ -98,13 +98,43 @@ class MediaProbeService {
     // mediainfo.js WASM 实例池（支持并发隔离，防止 cannot start a new analysis 冲突）
     static _mediaInfoPool = [];
     static _mediaInfoActiveCount = 0;
-    static _mediaInfoMaxPoolSize = 4;
+    static _mediaInfoMaxPoolSize = 2;
     static _mediaInfoWaitQueue = [];
+    static _mediaInfoIdleTimer = null;
+    static _mediaInfoIdleTimeoutMs = 60000;
+
+    static _clearMediaInfoIdleTimer() {
+        if (this._mediaInfoIdleTimer) {
+            clearTimeout(this._mediaInfoIdleTimer);
+            this._mediaInfoIdleTimer = null;
+        }
+    }
+
+    static _scheduleMediaInfoIdleCleanup() {
+        this._clearMediaInfoIdleTimer();
+        if (this._mediaInfoPool.length === 0 || this._mediaInfoWaitQueue.length > 0) return;
+        this._mediaInfoIdleTimer = setTimeout(() => {
+            this._mediaInfoIdleTimer = null;
+            if (this._mediaInfoWaitQueue.length === 0 && this._mediaInfoPool.length > 0) {
+                while (this._mediaInfoPool.length > 0) {
+                    const inst = this._mediaInfoPool.pop();
+                    try {
+                        inst.close();
+                    } catch (_) {}
+                    this._mediaInfoActiveCount = Math.max(0, this._mediaInfoActiveCount - 1);
+                }
+            }
+        }, this._mediaInfoIdleTimeoutMs);
+        if (typeof this._mediaInfoIdleTimer.unref === 'function') {
+            this._mediaInfoIdleTimer.unref();
+        }
+    }
 
     /**
      * 从实例池借出一个独占的 MediaInfo WASM 实例
      */
     static async _acquireMediaInfo() {
+        this._clearMediaInfoIdleTimer();
         if (this._mediaInfoPool.length > 0) {
             return this._mediaInfoPool.pop();
         }
@@ -146,6 +176,7 @@ class MediaProbeService {
             next(instance);
         } else {
             this._mediaInfoPool.push(instance);
+            this._scheduleMediaInfoIdleCleanup();
         }
     }
 
@@ -160,6 +191,7 @@ class MediaProbeService {
      * 清理并销毁池中所有空闲实例
      */
     static _resetMediaInfo() {
+        this._clearMediaInfoIdleTimer();
         while (this._mediaInfoPool.length > 0) {
             const inst = this._mediaInfoPool.pop();
             try {

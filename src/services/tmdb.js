@@ -15,6 +15,14 @@ class TMDBService {
     }
 
     async _request(endpoint, params = {}) {
+        const latestKey = ConfigService.getConfigValue('tmdb.tmdbApiKey');
+        if (latestKey !== undefined && latestKey !== null) {
+            this.apiKey = latestKey;
+        }
+        const latestBase = ConfigService.getConfigValue('tmdb.apiBaseUrl');
+        if (latestBase && String(latestBase).trim()) {
+            this.baseURL = String(latestBase).trim().replace(/\/+$/, '');
+        }
         const proxy = ProxyUtil.getProxyAgent('tmdb');
         const cred = String(this.apiKey || '').trim();
         const isBearer = cred.startsWith('ey');
@@ -925,6 +933,279 @@ class TMDBService {
 
         this.cache.set(cacheKey, scoredResults);
         return scoredResults;
+    }
+
+    /**
+     * 规整影视发现模块条目结构（保留相对海报路径供前端走 poster-proxy）
+     */
+    _normalizeDiscoverItem(item, forcedMediaType) {
+        if (!item || !item.id) return null;
+        const mediaType = forcedMediaType || (item.media_type === 'movie' ? 'movie' : 'tv');
+        const title = String(item.title || item.name || item.original_title || item.original_name || '').trim();
+        const originalTitle = String(item.original_title || item.original_name || '').trim();
+        const dateStr = String(item.release_date || item.first_air_date || '').trim();
+        const year = dateStr ? dateStr.slice(0, 4) : '';
+        const overview = String(item.overview || '').trim();
+        const rating = typeof item.vote_average === 'number'
+            ? Math.round(item.vote_average * 10) / 10
+            : 0;
+        const voteCount = Number(item.vote_count) || 0;
+        const genreIds = Array.isArray(item.genre_ids)
+            ? item.genre_ids
+            : (Array.isArray(item.genres) ? item.genres.map((g) => g.id).filter(Boolean) : []);
+        const originCountry = Array.isArray(item.origin_country)
+            ? item.origin_country
+            : (Array.isArray(item.production_countries)
+                ? item.production_countries.map((c) => c.iso_3166_1).filter(Boolean)
+                : []);
+
+        return {
+            tmdbId: String(item.id),
+            mediaType,
+            title: title || originalTitle || `#${item.id}`,
+            originalTitle,
+            year,
+            overview,
+            rating,
+            voteCount,
+            posterPath: item.poster_path || '',
+            backdropPath: item.backdrop_path || '',
+            genreIds,
+            originCountry,
+        };
+    }
+
+    _clampDiscoverPage(page) {
+        const num = Number(page) || 1;
+        return Math.min(Math.max(Math.trunc(num), 1), 20);
+    }
+
+    _getShanghaiTodayStr() {
+        const now = new Date(Date.now() + 8 * 3600 * 1000);
+        return now.toISOString().slice(0, 10);
+    }
+
+    /**
+     * 今日热门 / 本周飙升 (/trending/all/{day|week})
+     */
+    async getTrending(window = 'day', page = 1) {
+        const win = window === 'week' ? 'week' : 'day';
+        const p = this._clampDiscoverPage(page);
+        const res = await this._request(`/trending/all/${win}`, { page: p });
+        const rawList = Array.isArray(res?.results) ? res.results : [];
+        const items = rawList
+            .filter((x) => x && (x.media_type === 'tv' || x.media_type === 'movie') && x.id)
+            .map((x) => this._normalizeDiscoverItem(x, x.media_type))
+            .filter(Boolean);
+        return {
+            items,
+            page: Number(res?.page) || p,
+            totalPages: Math.min(Number(res?.total_pages) || 1, 20),
+        };
+    }
+
+    /**
+     * 正在热播剧集 (/tv/on_the_air)
+     */
+    async getOnTheAir(page = 1) {
+        const p = this._clampDiscoverPage(page);
+        const res = await this._request('/tv/on_the_air', {
+            page: p,
+            timezone: 'Asia/Shanghai',
+        });
+        const items = (Array.isArray(res?.results) ? res.results : [])
+            .map((x) => this._normalizeDiscoverItem(x, 'tv'))
+            .filter(Boolean);
+        return {
+            items,
+            page: Number(res?.page) || p,
+            totalPages: Math.min(Number(res?.total_pages) || 1, 20),
+        };
+    }
+
+    /**
+     * 高分电影 (/movie/top_rated)
+     */
+    async getTopRatedMovies(page = 1) {
+        const p = this._clampDiscoverPage(page);
+        const res = await this._request('/movie/top_rated', { page: p });
+        const items = (Array.isArray(res?.results) ? res.results : [])
+            .map((x) => this._normalizeDiscoverItem(x, 'movie'))
+            .filter(Boolean);
+        return {
+            items,
+            page: Number(res?.page) || p,
+            totalPages: Math.min(Number(res?.total_pages) || 1, 20),
+        };
+    }
+
+    /**
+     * 即将上映电影 (/movie/upcoming?region=CN)
+     */
+    async getUpcomingMovies(page = 1) {
+        const p = this._clampDiscoverPage(page);
+        const res = await this._request('/movie/upcoming', { page: p, region: 'CN' });
+        const items = (Array.isArray(res?.results) ? res.results : [])
+            .map((x) => this._normalizeDiscoverItem(x, 'movie'))
+            .filter(Boolean);
+        return {
+            items,
+            page: Number(res?.page) || p,
+            totalPages: Math.min(Number(res?.total_pages) || 1, 20),
+        };
+    }
+
+    /**
+     * 多维探索筛选 (/discover/{tv|movie})
+     * @param {'tv'|'movie'|'guoman'|'anime'|'variety'|'doc'} type
+     * @param {{ genre?: string, region?: string, year?: string|number, minRating?: number|string, sort?: string }} filters
+     * @param {number} page
+     */
+    async discoverMedia(type = 'tv', filters = {}, page = 1) {
+        const p = this._clampDiscoverPage(page);
+        const endpointType = type === 'movie' ? 'movie' : 'tv';
+        const params = {
+            page: p,
+            include_adult: false,
+        };
+
+        const genreKey = String(filters.genre || '').trim();
+        const genreParts = [];
+        if (type === 'cn_tv') {
+            params.with_origin_country = 'CN';
+            params.without_genres = genreKey === 'animation' ? '10764,10767,99' : '16,10764,10767,99';
+        } else if (type === 'guoman') {
+            genreParts.push('16');
+            params.with_origin_country = 'CN';
+        } else if (type === 'anime') {
+            genreParts.push('16');
+            params.with_original_language = 'ja';
+        } else if (type === 'variety') {
+            genreParts.push('10764|10767');
+        } else if (type === 'doc') {
+            genreParts.push('99');
+        }
+
+        if (genreKey) {
+            const tvGenreMap = {
+                action: '10759',
+                scifi: '10765',
+                mystery: '9648|80',
+                comedy: '35',
+                drama: '18',
+                romance: '18',
+                thriller: '9648',
+                animation: '16',
+                family: '10751',
+                war: '10768',
+                doc: '99',
+            };
+            const movieGenreMap = {
+                action: '28|12',
+                scifi: '878|14',
+                mystery: '9648|80',
+                comedy: '35',
+                drama: '18',
+                romance: '10749',
+                thriller: '53|27',
+                animation: '16',
+                family: '10751',
+                war: '36|10752',
+                doc: '99',
+            };
+            const mapped = endpointType === 'movie' ? movieGenreMap[genreKey] : tvGenreMap[genreKey];
+            if (mapped && !genreParts.includes(mapped)) {
+                genreParts.push(mapped);
+            }
+            if (endpointType === 'tv' && genreKey === 'romance') {
+                params.with_keywords = '9840';
+            }
+        }
+
+        if (genreParts.length > 0) {
+            params.with_genres = genreParts.join(',');
+        }
+
+const TV_NETWORK_MAP = {
+    tencent: '2007',
+    iqiyi: '1330',
+    youku: '1419',
+    mango: '1631|866',
+    bilibili: '1605',
+    cctv: '14|1366',
+    netflix: '213',
+    disney: '2739',
+    apple: '2552',
+    hbo: '49|3186',
+};
+
+        const networkKey = String(filters.network || '').trim();
+        if (endpointType === 'tv' && networkKey && TV_NETWORK_MAP[networkKey]) {
+            params.with_networks = TV_NETWORK_MAP[networkKey];
+        }
+
+        const region = String(filters.region || '').trim();
+        if (type !== 'cn_tv' && type !== 'guoman' && type !== 'anime') {
+            if (region === 'cn') {
+                params.with_origin_country = 'CN|HK|TW';
+            } else if (region === 'jp') {
+                params.with_origin_country = 'JP';
+            } else if (region === 'kr') {
+                params.with_origin_country = 'KR';
+            } else if (region === 'jpkr') {
+                params.with_origin_country = 'JP|KR';
+            } else if (region === 'west') {
+                params.with_origin_country = 'US|GB|CA|FR|DE|ES';
+            }
+        }
+
+        const yearStr = String(filters.year || '').trim();
+        if (/^\d{4}$/.test(yearStr)) {
+            if (endpointType === 'tv') {
+                params.first_air_date_year = Number(yearStr);
+            } else {
+                params.primary_release_year = Number(yearStr);
+            }
+        }
+
+        const minRating = Number(filters.minRating);
+        if (Number.isFinite(minRating) && minRating > 0) {
+            params['vote_average.gte'] = minRating;
+            params['vote_count.gte'] = 50;
+        }
+
+        const sort = String(filters.sort || 'popular').trim();
+        if (sort === 'rating') {
+            params.sort_by = 'vote_average.desc';
+            if (!params['vote_count.gte']) {
+                params['vote_count.gte'] = 100;
+            }
+        } else if (sort === 'latest') {
+            const todayStr = this._getShanghaiTodayStr();
+            if (!params['vote_count.gte']) {
+                params['vote_count.gte'] = 2;
+            }
+            if (endpointType === 'tv') {
+                params.sort_by = 'first_air_date.desc';
+                params['first_air_date.lte'] = todayStr;
+            } else {
+                params.sort_by = 'primary_release_date.desc';
+                params['primary_release_date.lte'] = todayStr;
+            }
+        } else {
+            params.sort_by = 'popularity.desc';
+        }
+
+        const res = await this._request(`/discover/${endpointType}`, params);
+        const items = (Array.isArray(res?.results) ? res.results : [])
+            .map((x) => this._normalizeDiscoverItem(x, endpointType))
+            .filter(Boolean);
+
+        return {
+            items,
+            page: Number(res?.page) || p,
+            totalPages: Math.min(Number(res?.total_pages) || 1, 20),
+        };
     }
 }
 

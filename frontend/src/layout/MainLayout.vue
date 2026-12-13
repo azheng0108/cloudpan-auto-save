@@ -24,6 +24,7 @@ import {
   Sparkles,
   Clock,
   RotateCw,
+  Compass,
 } from 'lucide-vue-next';
 import { isDark, toggleTheme, initTheme } from '../composables/useTheme';
 import NoticeModal from '../components/NoticeModal.vue';
@@ -297,6 +298,15 @@ function handleHeaderSaveClick() {
             :class="{ hidden: groupCollapsed.media }"
             class="sidebar-group-items space-y-0.5 mt-1"
           >
+            <router-link
+              to="/discover"
+              class="sidebar-nav-item"
+              :class="{ active: route.path === '/discover' }"
+              @click="sidebarOpen = false"
+            >
+              <Compass class="w-4 h-4" />
+              <span>影视发现</span>
+            </router-link>
             <router-link
               to="/organize"
               class="sidebar-nav-item"
