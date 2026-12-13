@@ -119,16 +119,44 @@ class Cloud139Utils {
     }
 
     /**
-     * 从分享文本（可能含多余说明文字）中提取纯 URL 和提取码
+     * 从文本中提取 139 云盘口令码（如 /*e9HgcsCUUzc8:/）
+     * @param {string} text
+     * @returns {string} 提取出的纯口令码（不含 /* 和 :/），未匹配返回空字符串
+     */
+    static extractLinkCode(text) {
+        if (!text || typeof text !== 'string') return '';
+        const normalized = Cloud139Utils.normalizeEntitiesAndSpaces(text).trim();
+        const match = normalized.match(/\/\*\s*([A-Za-z0-9_-]{4,32})\s*[:：]\//);
+        return match ? match[1] : '';
+    }
+
+    /**
+     * 判断输入是否为 139 口令格式（包含 /*xxx:/ 且不包含直接的 139 链接）
+     * @param {string} text
+     * @returns {boolean}
+     */
+    static isLinkCodeInput(text) {
+        if (!text || typeof text !== 'string') return false;
+        const normalized = Cloud139Utils.normalizeEntitiesAndSpaces(text).trim();
+        if (/https?:\/\/(?:yun|caiyun)\.139\.com\/[^\s<>"'`]+/i.test(normalized)) {
+            return false;
+        }
+        return Boolean(Cloud139Utils.extractLinkCode(normalized));
+    }
+
+    /**
+     * 从分享文本（可能含多余说明文字）中提取纯 URL/口令 和提取码
      * 支持移动云盘 APP 分享文本格式：
      *   "我用中国移动云盘给你分享的文件："xxx" 链接: https://yun.139.com/... 提取码: xxxx /*xxx:/ ..."
+     *   "分享内容 /*e9HgcsCUUzc8:/ 复制打开移动云盘"
      *
      * @param {string} text
-     * @returns {{ url: string, passwd: string } | null}
+     * @returns {{ url: string, passwd: string, linkCode?: string, isLinkCode?: boolean } | null}
      */
     static extractFromShareText(text) {
         if (!text || typeof text !== 'string') return null;
         const normalized = Cloud139Utils.normalizeEntitiesAndSpaces(text).trim();
+        const linkCode = Cloud139Utils.extractLinkCode(normalized);
 
         // 严格仅在整段文本为单一纯 URL（无其他说明、空格或换行）时直接返回
         if (/^https?:\/\/(?:yun|caiyun)\.139\.com\/[^\s]+$/i.test(normalized)) {
@@ -139,11 +167,6 @@ class Cloud139Utils {
             } catch (_) {}
             return { url: normalized, passwd: urlPasswd };
         }
-
-        // 从文本中提取 yun.139.com / caiyun.139.com URL
-        const urlMatch = normalized.match(/https?:\/\/(?:yun|caiyun)\.139\.com\/[^\s<>"'`]+/i);
-        if (!urlMatch) return null;
-        const url = urlMatch[0];
 
         // 提取提取码（支持“提取码/密码/访问码/pwd/code”，支持中英文冒号或直接空格，支持括号包裹）
         let passwd = '';
@@ -159,6 +182,22 @@ class Cloud139Utils {
             }
         }
 
+        // 从文本中提取 yun.139.com / caiyun.139.com URL
+        const urlMatch = normalized.match(/https?:\/\/(?:yun|caiyun)\.139\.com\/[^\s<>"'`]+/i);
+        if (!urlMatch) {
+            // 无 URL 但存在 139 口令（/*xxx:/）时，返回口令标识供后端调用 getOutLinkGeneral 解析
+            if (linkCode) {
+                return {
+                    url: `/*${linkCode}:/`,
+                    passwd,
+                    linkCode,
+                    isLinkCode: true,
+                };
+            }
+            return null;
+        }
+        const url = urlMatch[0];
+
         // 若正文中未显式匹配到密码，尝试解析 URL 本身 query 中的 passwd
         if (!passwd) {
             try {
@@ -167,7 +206,7 @@ class Cloud139Utils {
             } catch (_) {}
         }
 
-        return { url, passwd };
+        return { url, passwd, ...(linkCode ? { linkCode } : {}) };
     }
 
     /**

@@ -270,6 +270,18 @@ class TgChannelMonitorService {
                     }
                 } catch (_) {}
             }
+
+            // 5. 识别 139 纯口令分享（如 /*e9HgcsCUUzc8:/），交由执行阶段调用 getOutLinkGeneral 换取真实 linkID
+            const linkCode = Cloud139Utils.extractLinkCode(cleanText);
+            if (linkCode) {
+                return {
+                    linkID: '',
+                    linkCode,
+                    passwd: extractPassword(cleanText),
+                    shareUrl: `/*${linkCode}:/`,
+                    isLinkCode: true,
+                };
+            }
         }
 
         return null;
@@ -486,7 +498,16 @@ class TgChannelMonitorService {
             // 跳过纯标签行（如 "#电影 #科幻"）
             if (/^(?:#[\w\u4e00-\u9fa5]+\s*)+$/i.test(line)) continue;
 
-            let candidateText = line;
+            // 先剥离行内 139 口令（/*xxx:/）、分享链接、复制打开提示与提取码，避免污染片名识别
+            let candidateText = line
+                .replace(/https?:\/\/\S+/gi, ' ')
+                .replace(/\/\*\s*[A-Za-z0-9_-]{4,32}\s*[:：]\//g, ' ')
+                .replace(/(?:提取码|访问码|密码|pwd|code)[：:\s]*[A-Za-z0-9]{4,8}/gi, ' ')
+                .replace(/(?:复制打开|打开)(?:中国)?移动云盘(?:APP|客户端)?(?:查看|保存|转存|订阅)?(?:全部|更多)?(?:内容|文件)?/gi, ' ')
+                .replace(/\s+/g, ' ')
+                .trim();
+            if (!candidateText) continue;
+
             const prefixMatch = candidateText.match(/^(?:名称|片名|剧名|标题)[：:]\s*(.+)$/i);
             if (prefixMatch) candidateText = prefixMatch[1].trim();
 
@@ -1330,7 +1351,18 @@ class TgChannelMonitorService {
         }
 
         const cloud139 = Cloud139Service.getInstance(account);
-        const { linkID, passwd } = linkInfo;
+        let { linkID, passwd } = linkInfo;
+
+        // 若嗅探到的是 139 纯口令（/*xxx:/），先调用官方 getOutLinkGeneral 接口换取真实 linkID 与外链地址
+        if (!linkID && linkInfo.linkCode) {
+            const resolved = await cloud139.resolveLinkCode(linkInfo.linkCode);
+            linkID = resolved.linkID;
+            passwd = passwd || resolved.passwd || '';
+            linkInfo.linkID = linkID;
+            linkInfo.passwd = passwd;
+            linkInfo.shareUrl = resolved.url || linkInfo.shareUrl;
+            logTaskEvent(`[频道监控-口令解析] 139 口令 /*${linkInfo.linkCode}:/ 已解析为外链 ${linkID} (${resolved.lkName || resolved.firstFileName || '未命名'})`);
+        }
 
         // 1. 解析目标暂存区
         const { stagingFolderId, stagingFolderName } = await this.resolveStagingFolder(cloud139, monitor);

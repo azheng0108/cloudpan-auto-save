@@ -266,6 +266,43 @@ const registerApiRoutes = (app, deps) => {
         }
     });
 
+    app.post('/api/share/resolve-code', async (req, res) => {
+        const accountId = parseInt(req.body?.accountId);
+        try {
+            const rawText = String(req.body?.text || req.body?.linkCode || req.body?.shareLink || '').trim();
+            if (!rawText) {
+                return res.json({ success: false, error: '请输入 139 分享口令或包含口令的分享文案' });
+            }
+            let account = null;
+            if (accountId && !isNaN(accountId)) {
+                account = await accountRepo.findOneBy({ id: accountId });
+            }
+            if (!account) {
+                account = await accountRepo.findOne({ where: { isDefault: true } })
+                    || await accountRepo.findOne({ order: { id: 'ASC' } });
+            }
+            ensureCloud139Account(account, '口令解析', true);
+
+            const cloud139 = Cloud139Service.getInstance(account);
+            const resolved = await cloud139.resolveLinkCode(rawText);
+            return res.json({ success: true, data: resolved });
+        } catch (error) {
+            const isAuthFail = error.code === 'AUTH_FAILED' || Cloud139Service.isAuthFailure(error) || /04000005|05050006|认证失败|登录凭证已失效/.test(error.message);
+            if (isAuthFail && accountId && !isNaN(accountId)) {
+                try {
+                    await accountRepo.update({ id: accountId }, { isActive: false });
+                    Cloud139Service.clearInstance(accountId);
+                } catch (_) {}
+                return res.json({
+                    success: false,
+                    code: 'AUTH_FAILED',
+                    error: '云盘账号登录凭证已失效，系统已自动标记离线，请前往【云盘账号】重新扫码登录'
+                });
+            }
+            return res.json({ success: false, error: error.message || '口令解析失败' });
+        }
+    });
+
     app.get('/api/share/folders/:accountId', async (req, res) => {
         try {
             const taskId = parseInt(req.query.taskId);

@@ -302,6 +302,39 @@ class TaskService {
         return activeTasks;
     }
 
+    /**
+     * 判断给定目录 ID 或路径是否落入媒体整理全局暂存区（用于纯云盘同步防撞拦截）
+     * @param {string} folderId
+     * @param {string} folderPath
+     * @returns {{ isStaging: boolean, stagingLabel: string }}
+     */
+    _checkStagingFolderTarget(folderId = '', folderPath = '') {
+        const cmConfig = ConfigService.getConfigValue('channelMonitor') || {};
+        const globalStagingId = String(cmConfig.stagingFolderId || '').trim();
+        const globalStagingName = String(cmConfig.stagingFolderName || '').trim();
+        const normId = String(folderId || '').trim();
+        const normPath = this._normalizeDetailPath(folderPath);
+        const normStagingPath = this._normalizeDetailPath(globalStagingName);
+
+        const matchById = Boolean(
+            globalStagingId &&
+            globalStagingId !== '/' &&
+            globalStagingId !== '-11' &&
+            normId &&
+            normId === globalStagingId
+        );
+        const matchByPath = Boolean(
+            normStagingPath &&
+            normPath &&
+            (normPath === normStagingPath || normPath.startsWith(`${normStagingPath}/`))
+        );
+
+        return {
+            isStaging: matchById || matchByPath,
+            stagingLabel: globalStagingName || globalStagingId || '暂存区',
+        };
+    }
+
     // 更新任务
     async updateTask(taskId, updates) {
         const task = await this.taskRepo.findOne({
@@ -323,28 +356,39 @@ class TaskService {
             }
         });
         if (!task) throw new Error('任务不存在');
-        if (updates.tmdbId !== undefined && !String(updates.tmdbId).trim()) {
-            throw new Error('追更任务必须关联 TMDB ID（tmdbId 不能为空）');
-        }
 
         // 只允许更新特定字段
-        const allowedFields = ['resourceName', 'realFolderId', 'currentEpisodes', 'totalEpisodes', 'status','realFolderName', 'shareFolderName', 'shareFolderId', 'matchPattern','matchOperator','matchValue','remark', 'enableCron', 'cronExpression', 'sourceRegex', 'targetRegex', 'movieRenameFormat', 'tvRenameFormat', 'disableRename', 'tmdbId', 'videoType', 'enableTaskScraper', 'tmdbContent'];
+        const allowedFields = ['resourceName', 'targetFolderId', 'realFolderId', 'currentEpisodes', 'totalEpisodes', 'status','realFolderName', 'shareFolderName', 'shareFolderId', 'matchPattern','matchOperator','matchValue','remark', 'enableCron', 'cronExpression', 'sourceRegex', 'targetRegex', 'movieRenameFormat', 'tvRenameFormat', 'disableRename', 'tmdbId', 'videoType', 'enableTaskScraper', 'tmdbContent'];
         for (const field of allowedFields) {
             if (updates[field] !== undefined) {
                 if (field === 'resourceName' && updates[field]) {
                     task[field] = RecognitionEngine.sanitizeMediaTitle(updates[field]) || updates[field];
+                } else if (field === 'tmdbId') {
+                    const normalizedTmdbId = String(updates[field] || '').trim();
+                    task[field] = normalizedTmdbId || null;
+                } else if (field === 'targetFolderId' || field === 'realFolderId') {
+                    const normalizedFolderId = String(updates[field] || '').trim();
+                    task[field] = normalizedFolderId === '-11' ? '/' : normalizedFolderId;
                 } else {
                     task[field] = updates[field];
                 }
             }
         }
+        if (updates.enableTaskScraper === false && updates.tmdbId === undefined) {
+            // 关闭 TMDB 关联时保留或清空由前端显式控制；此处不强行覆盖，仅确保布尔值落库
+            task.enableTaskScraper = false;
+        }
         if (updates.posterPath !== undefined) {
-            let contentObj = {};
-            try {
-                if (task.tmdbContent) contentObj = JSON.parse(task.tmdbContent);
-            } catch (e) {}
-            contentObj.posterPath = updates.posterPath;
-            task.tmdbContent = JSON.stringify(contentObj);
+            if (!updates.posterPath && !task.tmdbId) {
+                task.tmdbContent = '';
+            } else {
+                let contentObj = {};
+                try {
+                    if (task.tmdbContent) contentObj = JSON.parse(task.tmdbContent);
+                } catch (e) {}
+                contentObj.posterPath = updates.posterPath;
+                task.tmdbContent = JSON.stringify(contentObj);
+            }
         }
         // 如果currentEpisodes和totalEpisodes为null 则设置为0
         if (task.currentEpisodes === null) {
@@ -366,6 +410,15 @@ class TaskService {
         }
         if (task.totalEpisodes !== null && task.totalEpisodes < 0) {
             throw new Error('总数不能为负数');
+        }
+        if (task.enableTaskScraper === false) {
+            const stagingCheck = this._checkStagingFolderTarget(
+                task.realFolderId || task.targetFolderId,
+                task.realFolderName || updates.targetFolder || ''
+            );
+            if (stagingCheck.isStaging) {
+                throw new Error(`纯云盘同步模式禁止保存到媒体整理暂存区（${stagingCheck.stagingLabel}），否则会被自动定时整理接管，请改选其他云盘目录`);
+            }
         }
         if (task.matchPattern && !task.matchValue) {
             throw new Error('匹配模式需要提供匹配值');
@@ -914,8 +967,18 @@ class TaskService {
 
     async _createCloud139Tasks(params, account, taskDto) {
         const cloud139 = Cloud139Service.getInstance(account);
-        const { linkID, passwd } = this.taskParserService.parseCloud139ShareLink(taskDto.shareLink);
-        const effectivePasswd = taskDto.accessCode || passwd;
+        const resolvedInput = await this.taskParserService.resolveCloud139ShareInput(
+            cloud139,
+            taskDto.shareLink,
+            taskDto.accessCode
+        );
+        const { linkID, passwd: effectivePasswd, shareUrl, resolvedName } = resolvedInput;
+        if (shareUrl) {
+            taskDto.shareLink = shareUrl;
+        }
+        if (effectivePasswd && !taskDto.accessCode) {
+            taskDto.accessCode = effectivePasswd;
+        }
 
         // 获取分享根目录信息
         const rootInfo = await cloud139.listShareDir(linkID, effectivePasswd, 'root');
@@ -933,7 +996,7 @@ class TaskService {
             }
         }
 
-        const rawLinkName = rootInfo.linkName || linkID;
+        const rawLinkName = rootInfo.linkName || resolvedName || linkID;
         const linkName = RecognitionEngine.sanitizeMediaTitle(rawLinkName) || rawLinkName;
         const rawTaskName = taskDto.taskName || taskDto.resourceName || linkName;
         const taskName = RecognitionEngine.sanitizeMediaTitle(rawTaskName) || rawTaskName;
@@ -957,7 +1020,7 @@ class TaskService {
             tmdbYear = RecognitionEngine.extractYear(rawTaskName) || '';
         }
 
-        if (!taskDto.tmdbId && taskName && taskName !== 'root') {
+        if (taskDto.enableTaskScraper === true && !taskDto.tmdbId && taskName && taskName !== 'root') {
             try {
                 const { TmdbService } = require('./tmdb');
                 const tmdbService = TmdbService.getInstance();
@@ -1001,7 +1064,7 @@ class TaskService {
         }
 
         // 验证目标目录是否可访问；若 fileId 已失效（可能是旧格式 ID），则通过路径重新解析
-        let effectiveTargetFolderId = taskDto.targetFolderId;
+        let effectiveTargetFolderId = (taskDto.targetFolderId === '-11' || !taskDto.targetFolderId) ? '/' : taskDto.targetFolderId;
         const targetFolderCheck = await cloud139.listDiskDir(effectiveTargetFolderId).catch((error) => {
             if (Cloud139Service.isAuthFailure(error)) throw error;
             return null;
@@ -1049,8 +1112,17 @@ class TaskService {
 
         const cmConfig = ConfigService.getConfigValue('channelMonitor') || {};
         const globalStagingId = cmConfig.stagingFolderId;
-        const isStagingTarget = (globalStagingId && String(globalStagingId).trim() === String(effectiveTargetFolderId).trim()) ||
+        const stagingCheck = this._checkStagingFolderTarget(
+            effectiveTargetFolderId,
+            composedTargetFolderPath || taskDto.targetFolder || ''
+        );
+        const isStagingTarget = stagingCheck.isStaging ||
+            (globalStagingId && String(globalStagingId).trim() === String(effectiveTargetFolderId).trim()) ||
             /暂存/i.test(composedTargetFolderPath || taskDto.targetFolder || '');
+
+        if (!taskDto.enableTaskScraper && isStagingTarget) {
+            throw new Error(`纯云盘同步模式禁止保存到媒体整理暂存区（${stagingCheck.stagingLabel}），否则会被自动定时整理接管，请改选其他云盘目录`);
+        }
 
         if (isStagingTarget) {
             // 终极架构支柱 1：暂存批次物理隔离与元数据附着，绝对严禁直接平铺灌入暂存区根目录！
@@ -1131,7 +1203,7 @@ class TaskService {
                 isFolder: true,
                 tmdbId: taskDto.tmdbId ? String(taskDto.tmdbId) : null,
                 videoType: taskDto.videoType || 'tv',
-                enableTaskScraper: taskDto.enableTaskScraper ?? true,
+                enableTaskScraper: Boolean(taskDto.enableTaskScraper),
                 tmdbContent: tmdbContent,
             });
             tasks.push(await this.taskRepo.save(task));
@@ -1185,7 +1257,7 @@ class TaskService {
                 isFolder: true,
                 tmdbId: taskDto.tmdbId ? String(taskDto.tmdbId) : null,
                 videoType: taskDto.videoType || 'tv',
-                enableTaskScraper: taskDto.enableTaskScraper ?? true,
+                enableTaskScraper: Boolean(taskDto.enableTaskScraper),
                 tmdbContent: tmdbContent,
             });
             tasks.push(await this.taskRepo.save(rootFilesTask));
@@ -1248,7 +1320,7 @@ class TaskService {
                 isFolder: true,
                 tmdbId: taskDto.tmdbId ? String(taskDto.tmdbId) : null,
                 videoType: taskDto.videoType || 'tv',
-                enableTaskScraper: taskDto.enableTaskScraper ?? true,
+                enableTaskScraper: Boolean(taskDto.enableTaskScraper),
                 tmdbContent: tmdbContent,
             });
             tasks.push(await this.taskRepo.save(task));

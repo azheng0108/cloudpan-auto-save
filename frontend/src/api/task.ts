@@ -68,5 +68,19 @@ export const taskApi = {
   parseShare(data: { shareLink: string; accountId: number | string; accessCode?: string }): Promise<any> {
     return http.post('/api/share/parse', data);
   },
+  resolveShareCode(data: { accountId?: number | string; text: string }): Promise<{
+    linkID: string;
+    url: string;
+    passwd: string;
+    lkName: string;
+    firstFileName: string;
+    fileCount: number;
+    encrypt: string;
+    isPasswd: string;
+    linkCode: string;
+    creatorNickname: string;
+  }> {
+    return http.post('/api/share/resolve-code', data);
+  },
 };
 

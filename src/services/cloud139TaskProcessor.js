@@ -229,9 +229,7 @@ async function reconcileTransferredFileRecords(taskService, taskId, taskInfoList
 
 async function processCloud139Task(taskService, task, account) {
     if (!task.tmdbId) {
-        if (process.env.NODE_ENV === 'test' && !task.requireTmdb) {
-            logTaskEvent(`[追更任务] 单元测试兼容: 任务【${task.resourceName || task.id}】未绑定 TMDB ID`);
-        } else {
+        if (task.requireTmdb === true) {
             const warnMsg = `[追更任务] 任务【${task.resourceName || task.id}】未绑定 TMDB ID，系统熔断拒绝转存。请先在任务管理中为该任务绑定 TMDB！`;
             logTaskEvent(warnMsg);
             task.status = 'failed';
@@ -241,6 +239,8 @@ async function processCloud139Task(taskService, task, account) {
             }
             return warnMsg;
         }
+        const modeDesc = task.enableTaskScraper === false ? '已关闭 TMDB 关联' : '未绑定 TMDB ID';
+        logTaskEvent(`[追更任务] 任务【${task.resourceName || task.id}】${modeDesc}，按纯云盘同步模式执行转存`);
     }
 
     const cloud139 = Cloud139Service.getInstance(account);
@@ -448,7 +448,8 @@ async function processCloud139Task(taskService, task, account) {
 
             process.nextTick(async () => {
                 const tmdbApiKey = ConfigService.getConfigValue('tmdb.tmdbApiKey') || ConfigService.getConfigValue('tmdb.apiKey');
-                const shouldAutoOrganize = Boolean(tmdbApiKey) && (
+                const isTmdbDisabledForTask = task.enableTaskScraper === false;
+                const shouldAutoOrganize = !isTmdbDisabledForTask && Boolean(tmdbApiKey) && (
                     task.enableTaskScraper === true ||
                     Boolean(task.tmdbId) ||
                     Boolean(ConfigService.getConfigValue('task.autoOrganize', false))
@@ -846,7 +847,8 @@ async function processCloud139Task(taskService, task, account) {
 
             process.nextTick(async () => {
                 const tmdbApiKey = ConfigService.getConfigValue('tmdb.tmdbApiKey') || ConfigService.getConfigValue('tmdb.apiKey');
-                const shouldAutoOrganize = Boolean(tmdbApiKey) && (
+                const isTmdbDisabledForTask = task.enableTaskScraper === false;
+                const shouldAutoOrganize = !isTmdbDisabledForTask && Boolean(tmdbApiKey) && (
                     task.enableTaskScraper === true ||
                     Boolean(task.tmdbId) ||
                     Boolean(ConfigService.getConfigValue('task.autoOrganize', false))

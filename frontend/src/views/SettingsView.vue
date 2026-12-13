@@ -118,6 +118,7 @@ const form = reactive({
     maxRetries: 3,
     retryInterval: 300,
     enableAutoCreateFolder: false,
+    defaultEnableTmdb: true,
     taskCheckCron: '0 19-23 * * *',
     retryTaskCron: '*/10 * * * *',
     vacuumCron: '0 4 * * 0',
@@ -207,6 +208,7 @@ async function loadSettings() {
       form.task.maxRetries = data.task.maxRetries ?? 3;
       form.task.retryInterval = data.task.retryInterval ?? 300;
       form.task.enableAutoCreateFolder = Boolean(data.task.enableAutoCreateFolder);
+      form.task.defaultEnableTmdb = data.task.defaultEnableTmdb !== false;
       form.task.taskCheckCron = data.task.taskCheckCron || '0 19-23 * * *';
       form.task.retryTaskCron = data.task.retryTaskCron || '*/10 * * * *';
       form.task.vacuumCron = data.task.vacuumCron || '0 4 * * 0';
@@ -501,6 +503,7 @@ async function handleSave() {
         maxRetries: Number(form.task.maxRetries) || 3,
         retryInterval: Number(form.task.retryInterval) || 300,
         enableAutoCreateFolder: form.task.enableAutoCreateFolder,
+        defaultEnableTmdb: form.task.defaultEnableTmdb,
         taskCheckCron: form.task.taskCheckCron?.trim() || rawConfig.task?.taskCheckCron || '0 19-23 * * *',
         retryTaskCron: form.task.retryTaskCron?.trim() || rawConfig.task?.retryTaskCron || '*/10 * * * *',
         vacuumCron: form.task.vacuumCron?.trim() || rawConfig.task?.vacuumCron || '0 4 * * 0',
@@ -1108,8 +1111,30 @@ onUnmounted(() => {
           </div>
         </div>
 
-        <!-- 目录容灾策略开关 -->
-        <div class="pt-2 border-t border-gray-100 dark:border-gray-800">
+        <!-- 目录容灾策略开关与 TMDB 默认关联开关 -->
+        <div class="pt-2 border-t border-gray-100 dark:border-gray-800 space-y-3">
+          <div class="flex items-center justify-between p-3.5 rounded-xl border border-gray-200 dark:border-gray-700 bg-gray-50/60 dark:bg-gray-800/50">
+            <div>
+              <span class="text-xs font-bold text-gray-800 dark:text-gray-100">新建追更任务默认关联 TMDB</span>
+              <p class="text-xs text-gray-500 dark:text-gray-400 mt-0.5">
+                开启后新建追更默认关联 TMDB 并自动规范整理；关闭则默认进入「纯云盘同步」模式（单任务表单内仍可随时独立切换）
+              </p>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              :aria-checked="form.task.defaultEnableTmdb"
+              class="relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none"
+              :class="form.task.defaultEnableTmdb ? 'bg-emerald-600' : 'bg-gray-300 dark:bg-gray-600'"
+              @click="form.task.defaultEnableTmdb = !form.task.defaultEnableTmdb"
+            >
+              <span
+                class="pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-sm ring-0 transition duration-200 ease-in-out"
+                :class="form.task.defaultEnableTmdb ? 'translate-x-5' : 'translate-x-0'"
+              />
+            </button>
+          </div>
+
           <div class="flex items-center justify-between p-3.5 rounded-xl border border-gray-200 dark:border-gray-700 bg-gray-50/60 dark:bg-gray-800/50">
             <div>
               <span class="text-xs font-bold text-gray-800 dark:text-gray-100">目标目录容灾自动重建</span>
